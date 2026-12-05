@@ -3,3 +3,7 @@
 **/build/
 **/target/
 local.properties
+# Release signing keys stay outside the repository.
+*.jks
+*.keystore
+keystore.properties

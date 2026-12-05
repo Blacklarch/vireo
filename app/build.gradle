@@ -20,6 +20,16 @@ def ndkHome = providers.environmentVariable('ANDROID_NDK_HOME')
 def zig = providers.environmentVariable('ZIG').orElse('zig')
 def ghosttyPrefix = providers.environmentVariable('GHOSTTY_PREFIX')
 
+// Release signing comes from outside the repository: Gradle properties (for example in
+// ~/.gradle/gradle.properties) or environment variables. Without them the release APK is unsigned.
+def signingValue = { String property, String variable ->
+    providers.gradleProperty(property).orElse(providers.environmentVariable(variable))
+}
+def releaseStore = signingValue('vireo.signing.storeFile', 'VIREO_SIGNING_STORE_FILE')
+def releaseStorePassword = signingValue('vireo.signing.storePassword', 'VIREO_SIGNING_STORE_PASSWORD')
+def releaseKeyAlias = signingValue('vireo.signing.keyAlias', 'VIREO_SIGNING_KEY_ALIAS')
+def releaseKeyPassword = signingValue('vireo.signing.keyPassword', 'VIREO_SIGNING_KEY_PASSWORD')
+
 android {
     namespace 'org.blacklarch.vireo'
     compileSdk { version = release(37) }
@@ -29,7 +39,7 @@ android {
         minSdk 31
         targetSdk 36
         versionCode 1
-        versionName '0.1.0-dev'
+        versionName '0.1.0'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -38,6 +48,27 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     buildFeatures { compose true }
+    signingConfigs {
+        if (releaseStore.isPresent()) {
+            release {
+                storeFile file(releaseStore.get())
+                storePassword releaseStorePassword.get()
+                keyAlias releaseKeyAlias.get()
+                keyPassword releaseKeyPassword.get()
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            versionNameSuffix '-dev'
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (releaseStore.isPresent()) signingConfig signingConfigs.release
+        }
+    }
 }
 
 def buildNative = tasks.register('buildNative', TerminalNativeBuild) {

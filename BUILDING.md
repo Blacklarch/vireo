@@ -24,6 +24,33 @@ export RUSTUP_TOOLCHAIN=1.100.1
 
 The app APK is at `app/build/outputs/apk/debug/app-debug.apk`. The native build verifies the official libghostty-vt source and dependency archives, builds the ARM64 Android target, and links its static library into `libvireo.so`. The pin is [vt-1.0.2 at 573c4a2](https://github.com/ghostty-org/ghostty/commit/573c4a21e02311ae87844af26b6a7a179f82858e). For an offline build, point `GHOSTTY_DOWNLOADS` at a directory containing both official archives under their original names. Gradle and Cargo also need their cached dependencies.
 
+## Release builds
+
+```sh
+./gradlew :app:assembleRelease
+```
+
+The release build is minified and resource-shrunk with R8, using the rules in `app/proguard-rules.pro`. Without signing settings, Gradle writes an unsigned APK to `app/build/outputs/apk/release/app-release-unsigned.apk`, which is what CI builds.
+
+To sign releases, create a key once and keep it outside the repository, with a backup. Every future update must be signed with the same key.
+
+```sh
+keytool -genkeypair -keystore ~/vireo-release.jks -alias vireo -keyalg RSA -keysize 4096 -validity 10000
+```
+
+Gradle reads the signing settings from the `VIREO_SIGNING_STORE_FILE`, `VIREO_SIGNING_STORE_PASSWORD`, `VIREO_SIGNING_KEY_ALIAS` and `VIREO_SIGNING_KEY_PASSWORD` environment variables, or from the matching `vireo.signing.storeFile`, `storePassword`, `keyAlias` and `keyPassword` Gradle properties. Keep the passwords out of plain-text files. On macOS, store them once in the login Keychain and read them for each build:
+
+```sh
+security add-generic-password -a "$USER" -s vireo-signing -w
+export VIREO_SIGNING_STORE_FILE=~/vireo-release.jks
+export VIREO_SIGNING_KEY_ALIAS=vireo
+export VIREO_SIGNING_STORE_PASSWORD="$(security find-generic-password -a "$USER" -s vireo-signing -w)"
+export VIREO_SIGNING_KEY_PASSWORD="$VIREO_SIGNING_STORE_PASSWORD"
+./gradlew :app:assembleRelease
+```
+
+With these set, `assembleRelease` writes a signed `app/build/outputs/apk/release/app-release.apk`. Key files (`*.jks`, `*.keystore`) are ignored by git. Debug builds add `-dev` to the version name.
+
 ## Device smoke tests
 
 Connect an ARM64 Android phone with USB debugging, or boot an ARM64 emulator, and run:
@@ -33,7 +60,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
-The tests mark the welcome dialog as seen before launching the app. The smoke suite checks the shell UID, PTY resize, VT color and graphemes, a VT reply round trip, Ctrl+C, process cleanup, Android input delivery and a Canvas pixel from shell output. CI assembles the app and instrumentation APK, runs lint, and checks 16 KB zip alignment. The device suite requires an Android target.
+The tests mark the welcome dialog as seen before launching the app. The smoke suite checks the shell UID, PTY resize, VT color and graphemes, a VT reply round trip, Ctrl+C, process cleanup, Android input delivery and a Canvas pixel from shell output. CI assembles the debug, instrumentation and unsigned release APKs, runs lint, and checks 16 KB zip alignment. The device suite requires an Android target.
 
 ## Sessions and panes
 
