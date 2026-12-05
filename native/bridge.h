@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct Session Session;
+typedef struct Vt Vt;
+
+int vireo_start(uint16_t cols, uint16_t rows, uint16_t width, uint16_t height,
+                const char *home, Session **session);
+void vireo_send(Session *session, const uint8_t *data, size_t len);
+bool vireo_key(Session *session, int key, uint16_t modifiers);
+int vireo_resize(Session *session, uint16_t cols, uint16_t rows, uint16_t width, uint16_t height);
+int vireo_pump(Session *session);
+Vt *vireo_terminal(Session *session);
+void vireo_close(Session *session);
+void vireo_output(void *output, const uint8_t *data, size_t len);
+
+bool vireo_vt_scroll(Vt *vt, int rows);
+const int32_t *vireo_vt_snapshot(Vt *vt, size_t *length);

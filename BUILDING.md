@@ -1,0 +1,40 @@
+# Build and test Vireo
+
+Vireo's first app build runs on ARM64 Android 12 and newer. It targets Android 16 (API 36). Start the app and tap the terminal or **Keyboard** to open the Android keyboard. The accessory row sends Escape, Tab, Ctrl+C and arrow keys to the running program. Swipe down over the terminal to read earlier output. Enter `exit` to close the shell, then tap **Restart** to open a fresh one. The local shell runs as the ordinary app UID and starts in Vireo's private files directory.
+
+## Toolchain
+
+- macOS or x86-64 Linux with JDK 17 and Android command-line tools
+- Android SDK platform 37.0, Build Tools 36.0.0 and NDK 29.0.14206865
+- Rust 1.100.1 with the `aarch64-linux-android` target
+- Zig 0.17.1 on `PATH`, or set `ZIG` to the executable
+- The Gradle wrapper downloads and verifies Gradle 9.5.0
+
+With the Android SDK configured in `ANDROID_HOME`, run from the repository root.
+
+```sh
+sdkmanager "platforms;android-37.0" "build-tools;36.0.0" "ndk;29.0.14206865"
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+rustup toolchain install 1.100.1 --profile minimal --target aarch64-linux-android
+export RUSTUP_TOOLCHAIN=1.100.1
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+```
+
+The app APK is at `app/build/outputs/apk/debug/app-debug.apk`. The native build verifies the official libghostty-vt source and dependency archives, builds the ARM64 Android target, and links its static library into `libvireo.so`. The pin is [vt-1.0.2 at 573c4a2](https://github.com/ghostty-org/ghostty/commit/573c4a21e02311ae87844af26b6a7a179f82858e). For an offline build, point `GHOSTTY_DOWNLOADS` at a directory containing both official archives under their original names. Gradle and Cargo also need their cached dependencies.
+
+## Device smoke tests
+
+Connect an ARM64 Android phone with USB debugging, or boot an ARM64 emulator, and run:
+
+```sh
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:connectedDebugAndroidTest
+```
+
+The smoke suite checks the shell UID, PTY resize, VT color and graphemes, a VT reply round trip, Ctrl+C, process cleanup, Android input delivery and a Canvas pixel from shell output. CI assembles the app and instrumentation APK, runs lint, and checks 16 KB zip alignment. The device suite requires an Android target.
+
+The single screen and its accessory list can be hosted alongside an icon-only navigation rail in a future adaptive layout. Current rendering covers the visible grid, resolved colors, common text attributes and cursor shape. Selection, advanced decorations, font and keyboard settings, and terminal-specific accessibility are future work.
+
+## Licensing
+
+Original Vireo code is GPL-3.0-only. The APK includes the project license and upstream native license notices in its assets. libghostty-vt is MIT-licensed and retains its upstream copyright and license.

@@ -1,0 +1,73 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+
+abstract class TerminalNativeBuild extends Exec {
+    @OutputDirectory
+    abstract DirectoryProperty getLibraries()
+}
+
+abstract class ProjectLicenseAssets extends Copy {
+    @OutputDirectory
+    abstract DirectoryProperty getAssets()
+}
+
+def nativeSources = rootProject.layout.projectDirectory.dir('native')
+def nativeOutput = layout.buildDirectory.dir('generated/nativeLibs')
+def projectLicenseAssets = layout.buildDirectory.dir('generated/projectLicense')
+def ndkHome = providers.environmentVariable('ANDROID_NDK_HOME')
+def zig = providers.environmentVariable('ZIG').orElse('zig')
+def ghosttyPrefix = providers.environmentVariable('GHOSTTY_PREFIX')
+
+android {
+    namespace 'org.blacklarch.vireo'
+    compileSdk { version = release(37) }
+    ndkVersion '29.0.14206865'
+    defaultConfig {
+        applicationId 'org.blacklarch.vireo'
+        minSdk 31
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0-dev'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildFeatures { compose true }
+}
+
+def buildNative = tasks.register('buildNative', TerminalNativeBuild) {
+    inputs.files(fileTree(nativeSources) { exclude 'target/**' })
+    inputs.property('ndkHome', ndkHome.orElse(''))
+    inputs.property('zig', zig)
+    if (ghosttyPrefix.isPresent()) {
+        inputs.dir(ghosttyPrefix)
+    }
+    libraries.set(nativeOutput)
+    commandLine 'sh', nativeSources.file('build.sh').asFile,
+        layout.buildDirectory.dir('native').get().asFile, nativeOutput.get().asFile
+}
+
+def copyProjectLicense = tasks.register('copyProjectLicense', ProjectLicenseAssets) {
+    assets.set(projectLicenseAssets)
+    from(rootProject.file('LICENSE')) { into('licenses') }
+    into(assets)
+}
+
+androidComponents {
+    onVariants(selector().all(), { variant ->
+        variant.sources.jniLibs.addGeneratedSourceDirectory(buildNative) { it.libraries }
+        variant.sources.assets.addGeneratedSourceDirectory(copyProjectLicense) { it.assets }
+    } as Action)
+}
+
+dependencies {
+    implementation 'androidx.activity:activity-compose:1.10.1'
+    implementation 'androidx.compose.material3:material3:1.5.0'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'junit:junit:4.13.2'
+}

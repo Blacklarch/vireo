@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package org.blacklarch.vireo
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.text.Editable
+import android.text.InputType
+import android.text.Selection
+import android.util.TypedValue
+import android.view.GestureDetector
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import kotlin.math.ceil
+import kotlin.math.min
+
+internal class TerminalView(context: Context) : View(context) {
+    var onGrid: (Grid) -> Unit = {}
+    var onInput: (TerminalInput) -> Unit = {}
+    var active = false
+    var frame: TerminalFrame? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            invalidate()
+        }
+
+    private val normal = Typeface.MONOSPACE
+    private val italic = Typeface.create(normal, Typeface.ITALIC)
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = normal
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
+    }
+    private val cellWidth = ceil(paint.measureText("M")).toInt().coerceAtLeast(1)
+    private val cellHeight = ceil(paint.fontSpacing).toInt().coerceAtLeast(1)
+    private val baseline = -paint.fontMetrics.ascent
+    private var deadKey = 0
+    private var scrollDistance = 0f
+    private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(event: MotionEvent): Boolean {
+            scrollDistance = 0f
+            return true
+        }
+
+        override fun onSingleTapUp(event: MotionEvent): Boolean = performClick()
+
+        override fun onScroll(
+            first: MotionEvent?, current: MotionEvent, dx: Float, dy: Float,
+        ): Boolean {
+            if (!active) return false
+            scrollDistance += dy
+            val rows = (scrollDistance / cellHeight).toInt()
+            if (rows != 0) {
+                scrollDistance -= rows * cellHeight
+                onInput(TerminalInput.Scroll(rows))
+            }
+            return true
+        }
+    })
+
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+        isClickable = true
+        contentDescription = "Terminal screen"
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        if (w > 0 && h > 0) {
+            val columns = ((w - paddingLeft - paddingRight) / cellWidth).coerceIn(2, 512)
+            val rows = ((h - paddingTop - paddingBottom) / cellHeight).coerceIn(1, 512)
+            onGrid(Grid(columns, rows, cellWidth, cellHeight))
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val frame = frame ?: return
+        canvas.save()
+        canvas.clipRect(0, 0, width, height)
+        paint.color = frame.background
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+        canvas.translate(paddingLeft.toFloat(), paddingTop.toFloat())
+
+        frame.cells.forEachIndexed { index, cell ->
+            if (cell.background != frame.background) {
+                val x = (index % frame.columns * cellWidth).toFloat()
+                val y = (index / frame.columns * cellHeight).toFloat()
+                paint.color = cell.background
+                canvas.drawRect(x, y, x + cellWidth, y + cellHeight, paint)
+            }
+        }
+
+        val cursorCell = frame.cells.getOrNull(frame.cursor)
+        val drawCursor = active && cursorCell != null
+        val cursorX = (frame.cursor % frame.columns * cellWidth).toFloat()
+        val cursorY = (frame.cursor / frame.columns * cellHeight).toFloat()
+        val cursorWidth = cellWidth * frame.cursorSpan
+        if (drawCursor && frame.cursorStyle == 1) {
+            paint.color = frame.cursorColor
+            canvas.drawRect(cursorX, cursorY, cursorX + cursorWidth, cursorY + cellHeight, paint)
+        }
+
+        frame.cells.forEachIndexed { index, cell ->
+            if (cell.flags and 32 != 0) return@forEachIndexed // Conceal.
+            if (cell.text.isEmpty() && cell.flags and 0x7c0 == 0) return@forEachIndexed
+            val x = (index % frame.columns * cellWidth).toFloat()
+            val y = (index / frame.columns * cellHeight).toFloat()
+            val span = min(cell.span, frame.columns - index % frame.columns) * cellWidth
+            paint.color = if (index == frame.cursor && drawCursor && frame.cursorStyle == 1) {
+                frame.background
+            } else {
+                cell.foreground
+            }
+            if (cell.flags and 4 != 0) paint.alpha = 160
+            paint.typeface = if (cell.flags and 2 != 0) italic else normal
+            paint.isFakeBoldText = cell.flags and 1 != 0
+            paint.isStrikeThruText = cell.flags and 64 != 0
+
+            canvas.save()
+            canvas.clipRect(x, y, x + span, y + cellHeight)
+            canvas.drawText(cell.text, x, y + baseline, paint)
+            if (cell.flags and 0x700 != 0) canvas.drawRect(
+                x, y + cellHeight - 2f, x + span, y + cellHeight - 1f, paint,
+            )
+            if (cell.flags and 128 != 0) canvas.drawRect(x, y, x + span, y + 1f, paint)
+            canvas.restore()
+        }
+
+        if (drawCursor) {
+            paint.color = frame.cursorColor
+            when (frame.cursorStyle) {
+                0 -> canvas.drawRect(cursorX, cursorY, cursorX + 2, cursorY + cellHeight, paint)
+                2 -> canvas.drawRect(
+                    cursorX, cursorY + cellHeight - 2, cursorX + cursorWidth, cursorY + cellHeight, paint,
+                )
+                3 -> {
+                    paint.style = Paint.Style.STROKE
+                    canvas.drawRect(
+                        cursorX + 1, cursorY + 1, cursorX + cursorWidth - 1, cursorY + cellHeight - 1, paint,
+                    )
+                    paint.style = Paint.Style.FILL
+                }
+            }
+        }
+        canvas.restore()
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean = gestures.onTouchEvent(event)
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        showKeyboard()
+        return true
+    }
+
+    fun showKeyboard() {
+        if (active) {
+            requestFocus()
+            context.getSystemService(InputMethodManager::class.java).showSoftInput(this, 0)
+        }
+    }
+
+    override fun onCheckIsTextEditor() = true
+
+    override fun onCreateInputConnection(attrs: EditorInfo): InputConnection {
+        attrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        attrs.imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+            EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        return TerminalConnection()
+    }
+
+    private fun sendText(text: String) {
+        if (active && text.isNotEmpty()) onInput(TerminalInput.Text(text.replace("\r\n", "\r").replace('\n', '\r')))
+    }
+
+    private fun sendKey(code: Int, modifiers: Int = 0) {
+        if (active) onInput(TerminalInput.Key(code, modifiers))
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (!active) return super.onKeyDown(keyCode, event)
+        if (keyCode in specialKeys || keyCode in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12) {
+            val modifiers = (if (event.isShiftPressed) 1 else 0) or
+                (if (event.isCtrlPressed) 2 else 0) or (if (event.isAltPressed) 4 else 0)
+            sendKey(keyCode, modifiers)
+            return true
+        }
+        if (event.isCtrlPressed) {
+            val control = when (keyCode) {
+                in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> keyCode - KeyEvent.KEYCODE_A + 1
+                KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_2 -> 0
+                KeyEvent.KEYCODE_LEFT_BRACKET -> 27
+                KeyEvent.KEYCODE_BACKSLASH -> 28
+                KeyEvent.KEYCODE_RIGHT_BRACKET -> 29
+                KeyEvent.KEYCODE_6 -> 30
+                KeyEvent.KEYCODE_MINUS -> 31
+                else -> return super.onKeyDown(keyCode, event)
+            }
+            sendText((if (event.isAltPressed) "\u001b" else "") + control.toChar())
+            return true
+        }
+        val unicode = event.unicodeChar
+        if (unicode == 0) return super.onKeyDown(keyCode, event)
+        if (unicode and KeyCharacterMap.COMBINING_ACCENT != 0) {
+            deadKey = unicode and KeyCharacterMap.COMBINING_ACCENT_MASK
+            return true
+        }
+        val combined = if (deadKey != 0) KeyCharacterMap.getDeadChar(deadKey, unicode) else 0
+        val prefix = if (deadKey != 0 && combined == 0) String(Character.toChars(deadKey)) else ""
+        deadKey = 0
+        sendText(prefix + String(Character.toChars(if (combined == 0) unicode else combined)))
+        return true
+    }
+
+    private inner class TerminalConnection : BaseInputConnection(this@TerminalView, true) {
+        private val composingBuffer = Editable.Factory.getInstance().newEditable("").also {
+            Selection.setSelection(it, 0)
+        }
+        override fun getEditable(): Editable = composingBuffer
+
+        override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            super.commitText(text, newCursorPosition)
+            flush()
+            return true
+        }
+
+        override fun finishComposingText(): Boolean {
+            super.finishComposingText()
+            flush()
+            return true
+        }
+
+        private fun flush() {
+            val text = composingBuffer.toString()
+            composingBuffer.clear()
+            Selection.setSelection(composingBuffer, 0)
+            sendText(text)
+        }
+
+        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            if (composingBuffer.isNotEmpty()) return super.deleteSurroundingText(beforeLength, afterLength)
+            repeat(beforeLength.coerceIn(0, 64)) { sendKey(KeyEvent.KEYCODE_DEL) }
+            repeat(afterLength.coerceIn(0, 64)) { sendKey(KeyEvent.KEYCODE_FORWARD_DEL) }
+            return true
+        }
+
+        override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
+            if (composingBuffer.isNotEmpty()) return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+            return deleteSurroundingText(beforeLength, afterLength)
+        }
+
+        override fun performEditorAction(actionCode: Int): Boolean {
+            finishComposingText()
+            sendKey(KeyEvent.KEYCODE_ENTER)
+            return true
+        }
+    }
+
+    private companion object {
+        val specialKeys = setOf(
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DEL,
+            KeyEvent.KEYCODE_FORWARD_DEL, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_TAB,
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.KEYCODE_MOVE_END,
+            KeyEvent.KEYCODE_INSERT, KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_PAGE_DOWN,
+        )
+    }
+}

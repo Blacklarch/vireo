@@ -1,0 +1,36 @@
+name: Android ARM64
+on:
+  pull_request:
+  push:
+    branches: [main, 'codex/**']
+
+permissions:
+  contents: read
+
+jobs:
+  debug:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install SDK, NDK, and Rust target
+        run: |
+          sdkmanager "platforms;android-37.0" "build-tools;36.0.0" "ndk;29.0.14206865"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --target aarch64-linux-android
+          echo "RUSTUP_TOOLCHAIN=1.100.1" >> "$GITHUB_ENV"
+      - name: Install Zig 0.17.1
+        run: |
+          archive=zig-x86_64-linux-0.17.1.tar.xz
+          curl --fail --location --retry 3 "https://ziglang.org/download/0.17.1/$archive" -o "$RUNNER_TEMP/$archive"
+          printf '%s  %s\n' 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a "$RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/${archive%.tar.xz}" >> "$GITHUB_PATH"
+      - name: Compile app and device tests
+        run: |
+          cargo fmt --manifest-path native/Cargo.toml --check
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/debug/app-debug.apk
