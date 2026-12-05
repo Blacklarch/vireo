@@ -49,7 +49,28 @@ The smoke suite covers live phone sessions, keyboard switching, terminal input, 
 ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.verifyAdaptiveResize=true
 ```
 
-Current rendering covers the visible grid, resolved colors, common text attributes and cursor shape. Advanced decorations and terminal-specific accessibility are future work.
+Current rendering covers the visible grid, resolved colors, common text attributes and cursor shape. Advanced decorations are future work.
+
+## Accessibility
+
+With TalkBack on, each terminal row is a separate line that you can reach by swiping or touch exploration. The pane itself keeps its "Terminal screen" label. When output settles in the focused pane, the new lines are announced politely. The line being typed and the prompt are left out because the keyboard already speaks them. Settings, menus and dialogs follow the system font size. The keyboards follow it up to 130%, because larger labels would overlap inside fixed-size keys. The terminal text size is set separately under **Settings › Terminal**. Phone shortcut keys have 48 dp touch targets.
+
+The row nodes and announcement region were checked in the accessibility tree on an Android 16 emulator with TalkBack enabled. Spoken output has not been checked on a device with audio.
+
+## Performance
+
+Each session thread sleeps in the kernel until the shell writes output, you type, or the pane is resized or restyled. It reads output as soon as it arrives and builds at most one frame every 16 ms. While Vireo is in the background, sessions keep reading output but skip building frames until a window is visible again. Text with the same style is drawn in runs, and neighbouring cells with the same background share one rectangle.
+
+On the Android 16 emulator, compared with the previous build:
+
+| Measurement | Before | After |
+|---|---|---|
+| `seq 1 100000` run time | 693 ms | 32 ms |
+| Idle app CPU, foreground (ticks per 20 s) | 44 | 1 |
+| Idle app CPU, background (ticks per 20 s) | 51 | 4 |
+| Median UI-thread draw time, sustained output | 3.4 ms | 2.8 ms |
+
+These are single emulator runs, not device measurements.
 
 
 ## Selection and clipboard
