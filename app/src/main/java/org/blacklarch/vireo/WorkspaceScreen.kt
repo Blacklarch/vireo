@@ -51,6 +51,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.window.layout.FoldingFeature
 
+private enum class LibraryPage { Workspaces, Files }
+
 @Composable
 internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?) {
     val state by workspace.state.collectAsState()
@@ -64,7 +66,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
     var settingsPage by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     var settingsEntry by rememberSaveable { mutableStateOf(SettingsPage.Main) }
     var showSessions by rememberSaveable { mutableStateOf(false) }
-    var showProjects by rememberSaveable { mutableStateOf(false) }
+    var libraryPage by rememberSaveable { mutableStateOf<LibraryPage?>(null) }
     var showLabels by rememberSaveable { mutableStateOf(false) }
     var origin by remember { mutableStateOf(Offset.Zero) }
     val views = remember { mutableStateMapOf<Int, TerminalView>() }
@@ -73,7 +75,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
     val activeStatus = activeTab?.session?.state?.collectAsState()?.value?.status
     val systemKeyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val wantsVireoKeyboard = keyboardOpen && keyboardKind == KeyboardKind.Vireo &&
-        activeStatus == SessionStatus.Active && !showSessions && !showProjects && settingsPage == null
+        activeStatus == SessionStatus.Active && !showSessions && libraryPage == null && settingsPage == null
     val customKeyboardVisible = wantsVireoKeyboard && !systemKeyboardVisible
 
     LaunchedEffect(wantsVireoKeyboard, systemKeyboardVisible, focusedId) {
@@ -103,16 +105,16 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
     fun openSettings(page: SettingsPage) {
         keyboardOpen = false
         focusedId?.let { views[it]?.hideSystemKeyboard() }
-        showProjects = false
+        libraryPage = null
         settingsEntry = page
         settingsPage = page
     }
 
-    fun openProjects() {
+    fun openLibrary(page: LibraryPage) {
         keyboardOpen = false
         focusedId?.let { views[it]?.hideSystemKeyboard() }
         settingsPage = null
-        showProjects = true
+        libraryPage = page
     }
 
     fun goBackFromSettings() {
@@ -125,7 +127,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
 
     BackHandler(enabled = customKeyboardVisible) { keyboardOpen = false }
     BackHandler(enabled = settingsPage != null) { goBackFromSettings() }
-    BackHandler(enabled = showProjects) { showProjects = false }
+    BackHandler(enabled = libraryPage == LibraryPage.Workspaces) { libraryPage = null }
 
     CompositionLocalProvider(
         LocalLayoutDirection provides LayoutDirection.Ltr,
@@ -156,7 +158,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
             val layout = TerminalLayout.measure(width, height, showLabels, gap, horizontalGap, keyboardHeight)
             val axis = layout.axis(state.splitAxis)
             val visibleAxis = axis.takeIf {
-                state.secondary != null && !state.maximized && !showProjects && settingsPage == null
+                state.secondary != null && !state.maximized && libraryPage == null && settingsPage == null
             }
             val splitVisible = visibleAxis != null
             val singleAtHorizontalHinge = !splitVisible && horizontalGap != null
@@ -191,23 +193,28 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                             { showLabels = !showLabels }
                         } else null,
                         settingsSelected = settingsPage != null,
-                        workspacesSelected = showProjects,
+                        workspacesSelected = libraryPage == LibraryPage.Workspaces,
+                        filesSelected = libraryPage == LibraryPage.Files,
                         onTerminal = {
                             settingsPage = null
-                            showProjects = false
+                            libraryPage = null
                             showSessions = false
                             state.focused?.let { views[it]?.requestFocus() }
                         },
-                        onSessions = { showProjects = false; showSessions = true },
-                        onWorkspaces = ::openProjects,
+                        onSessions = { libraryPage = null; showSessions = true },
+                        onWorkspaces = { openLibrary(LibraryPage.Workspaces) },
+                        onFiles = { openLibrary(LibraryPage.Files) },
                         onSettings = { openSettings(SettingsPage.Main) },
                     )
                 }
 
                 val page = settingsPage
-                if (showProjects) {
-                    ProjectsScreen(workspace, onTerminal = { showProjects = false }, onBack = { showProjects = false },
+                if (libraryPage == LibraryPage.Workspaces) {
+                    ProjectsScreen(workspace, onTerminal = { libraryPage = null }, onBack = { libraryPage = null },
                         modifier = Modifier.weight(1f).then(chrome))
+                } else if (libraryPage == LibraryPage.Files) {
+                    FilesScreen(workspace, root = workspace.filesRoot(), rootLabel = projectName ?: "Vireo home",
+                        onExit = { libraryPage = null }, modifier = Modifier.weight(1f).then(chrome))
                 } else if (page != null) {
                     SettingsScreen(page, workspace, { settingsPage = it }, ::goBackFromSettings,
                         Modifier.weight(1f).then(chrome))
@@ -223,7 +230,8 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                                 projectName = projectName,
                                 workspace = workspace,
                                 onSessions = { showSessions = true },
-                                onWorkspaces = ::openProjects,
+                                onWorkspaces = { openLibrary(LibraryPage.Workspaces) },
+                                onFiles = { openLibrary(LibraryPage.Files) },
                                 onKeyboard = { state.focused?.let { showKeyboard(it, keyboardKind) } },
                                 onChooseKeyboard = ::chooseKeyboard,
                                 onPaste = { focusedId?.let { views[it]?.pasteFromClipboard() } },

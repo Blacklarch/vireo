@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.system.Os
 import android.util.TypedValue
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -379,6 +380,7 @@ class AdaptiveTerminalTest {
         val bounds = Rect()
         await("Could not locate field $index") {
             val node = field()
+            if (node == null && index > 0) hideFormKeyboard()
             node?.getBoundsInScreen(bounds)
             node?.isVisibleToUser == true && !bounds.isEmpty
         }
@@ -392,6 +394,95 @@ class AdaptiveTerminalTest {
         await({ "Field $index did not show $text. Current value: ${field()?.text}" }) {
             field()?.text?.toString() == text
         }
+    }
+
+    @Test
+    fun filesBrowseWorkspaceAndRestoreFolderTerminals() {
+        val context = instrumentation.targetContext
+        val preferences = context.getSharedPreferences("projects", 0)
+        val initial = preferences.getString("items", null)
+        val tag = SystemClock.uptimeMillis()
+        val base = context.filesDir.resolve("files-test-$tag")
+        val root = base.resolve("project-root")
+        val link = root.resolve("outside-link")
+        val name = "Files test $tag"
+        try {
+            assertTrue(root.resolve("src/feature-level").mkdirs())
+            assertTrue(root.resolve("docs").mkdir())
+            assertTrue(root.resolve(".cache").mkdir())
+            root.resolve("README.md").writeText("Vireo's file-list fixture.")
+            val outside = base.resolve("outside")
+            assertTrue(outside.mkdir())
+            Os.symlink(outside.path, link.path)
+            val store = ProjectStore(context)
+            store.write(store.read() + SavedProject("files-$tag", name, root.canonicalPath))
+
+            launch()
+            waitForShell("Shell 1")
+            openWorkspaces()
+            click(name)
+            waitForShell("Shell 1")
+            openFiles()
+            await("The active project's files were not listed") { hasControl("README.md") && hasControl("src") }
+            assertFalse(hasControl(".cache"))
+            click("File options")
+            click("Show hidden files")
+            await("The hidden folder was not shown") { hasControl(".cache") }
+            click("outside-link")
+            await("The file browser followed an out-of-workspace link") {
+                hasControl("This folder is outside the workspace.")
+            }
+            click("Back")
+            await("Back did not return to the project root") { hasControl("README.md") }
+
+            click("src")
+            click("feature-level")
+            await("The nested directory did not open") { hasControl("This folder is empty") }
+            tap("Open terminal here")
+            waitForShell("Shell 2")
+            verifyShellFolder("Shell 2", "feature-level")
+
+            openFiles()
+            await("The project root did not reopen") { hasControl("Options for docs") }
+            click("Options for docs")
+            click("Open terminal in docs")
+            waitForShell("Shell 3")
+            verifyShellFolder("Shell 3", "docs")
+
+            finish()
+            launch()
+            waitForShell("Shell 1")
+            openWorkspaces()
+            click(name)
+            waitForShell("Shell 3")
+            verifyShellFolder("Shell 3", "docs")
+            click("Terminal options")
+            click("Manage sessions")
+            click("Select Shell 2")
+            waitForShell("Shell 2")
+            verifyShellFolder("Shell 2", "feature-level")
+            click("New session")
+            waitForShell("Shell 4")
+            verifyShellFolder("Shell 4", "project-root")
+        } finally {
+            finish()
+            val restore = preferences.edit()
+            if (initial == null) restore.remove("items") else restore.putString("items", initial)
+            restore.commit()
+            link.delete()
+            base.deleteRecursively()
+        }
+    }
+
+    private fun openFiles() {
+        if (hasControl("Open navigation")) click("Open navigation")
+        click("Files")
+        await("Files did not open") { hasControl("File options") }
+    }
+
+    private fun verifyShellFolder(title: String, directory: String) {
+        enter(title, "printf '\\n%s%s:%s:%s\\n' FILE S \"\$(basename \"\$PWD\")\" \"\$(basename \"\$HOME\")\"")
+        waitForText(title, "FILES:$directory:files")
     }
 
     @Test

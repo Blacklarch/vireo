@@ -58,6 +58,7 @@ internal fun WorkspaceToolbar(
     workspace: TerminalWorkspace,
     onSessions: () -> Unit,
     onWorkspaces: () -> Unit,
+    onFiles: () -> Unit,
     onKeyboard: () -> Unit,
     onChooseKeyboard: (KeyboardKind) -> Unit,
     onPaste: () -> Unit,
@@ -99,6 +100,10 @@ internal fun WorkspaceToolbar(
                     DropdownMenuItem(text = { Text("Workspaces") }, onClick = {
                         navigationOpen = false
                         onWorkspaces()
+                    })
+                    DropdownMenuItem(text = { Text("Files") }, onClick = {
+                        navigationOpen = false
+                        onFiles()
                     })
                     DropdownMenuItem(text = { Text("Sessions") }, onClick = {
                         navigationOpen = false
@@ -241,9 +246,11 @@ internal fun WorkspaceRail(
     onToggle: (() -> Unit)?,
     settingsSelected: Boolean,
     workspacesSelected: Boolean,
+    filesSelected: Boolean,
     onTerminal: () -> Unit,
     onSessions: () -> Unit,
     onWorkspaces: () -> Unit,
+    onFiles: () -> Unit,
     onSettings: () -> Unit,
 ) {
     Column(
@@ -266,8 +273,9 @@ internal fun WorkspaceRail(
                 style = MaterialTheme.typography.titleMedium)
         }
         RailItem(R.drawable.ic_terminal, "Terminal", expanded,
-            selected = !settingsSelected && !workspacesSelected, onTerminal)
+            selected = !settingsSelected && !workspacesSelected && !filesSelected, onTerminal)
         RailItem(R.drawable.ic_workspaces, "Workspaces", expanded, selected = workspacesSelected, onWorkspaces)
+        RailItem(R.drawable.ic_folder, "Files", expanded, selected = filesSelected, onFiles)
         RailItem(R.drawable.ic_sessions, "Sessions", expanded, selected = false, onSessions)
         Spacer(Modifier.weight(1f))
         RailItem(R.drawable.ic_settings, "Settings", expanded, selected = settingsSelected, onSettings)

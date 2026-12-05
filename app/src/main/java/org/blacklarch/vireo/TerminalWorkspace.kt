@@ -5,14 +5,17 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 
 internal const val DefaultTerminalFontSize = 14
 internal val TerminalFontSizes = 10..26
 
-internal data class ShellTab(val session: TerminalSession, val title: String) {
+internal data class ShellTab(val session: TerminalSession, val title: String, val folder: String? = null) {
     val id get() = session.id
 }
 
@@ -33,6 +36,7 @@ internal data class WorkspaceState(
 
 internal class TerminalWorkspace(application: Application) : AndroidViewModel(application) {
     private val home = directoryBytes(application.filesDir.absolutePath)
+    private val homeFolder = application.filesDir.canonicalFile
     private val store = ProjectStore(application)
     private val projectsFlow = MutableStateFlow(store.read())
     val projects = projectsFlow.asStateFlow()
@@ -77,7 +81,7 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
                 if (it.id == projectId) it.copy(name = name, folder = folder) else it
             })
             val state = if (projectId == activeProjectFlow.value) workspace.value else runningProjects[projectId]
-            state?.tabs?.forEach { it.session.startingDirectory = directoryBytes(folder) }
+            state?.tabs?.forEach { it.session.startingDirectory = tabDirectory(File(folder), it.folder) }
         }
         return null
     }
@@ -104,8 +108,8 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
 
     private fun restore(project: SavedProject): WorkspaceState {
         val layout = project.layout
-        val folder = directoryBytes(project.folder)
-        val tabs = layout.titles.map { newTab(it, folder) }
+        val root = File(project.folder)
+        val tabs = layout.titles.mapIndexed { index, title -> newTab(title, root, layout.folders.getOrNull(index)) }
         val primary = tabs.getOrNull(layout.primary)?.id ?: tabs.firstOrNull()?.id
         val secondary = tabs.getOrNull(layout.secondary)?.id?.takeIf { it != primary }
         val focus = tabs.getOrNull(layout.focused)?.id?.takeIf { it == primary || it == secondary } ?: primary
@@ -128,6 +132,7 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
             current.tabs.indexOfFirst { it.id == current.secondary },
             current.tabs.indexOfFirst { it.id == current.focused },
             current.splitAxis, current.sideBySideFraction, current.stackedFraction, current.maximized,
+            current.tabs.map { it.folder },
         )
         updateProjects(projectsFlow.value.map { if (it.id == id) it.copy(layout = layout) else it })
     }
@@ -137,18 +142,40 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
         saveActiveLayout()
     }
 
-    private fun newTab(): ShellTab {
+    fun filesRoot(): File =
+        projectsFlow.value.firstOrNull { it.id == activeProjectFlow.value }?.folder?.let(::File) ?: homeFolder
+
+    private fun newTab(root: File = filesRoot(), folder: String? = null): ShellTab {
         val titles = workspace.value.tabs.mapTo(mutableSetOf()) { it.title }
         val title = generateSequence(1) { it + 1 }.map { "Shell $it" }.first { it !in titles }
-        val project = projectsFlow.value.firstOrNull { it.id == activeProjectFlow.value }
-        return newTab(title, project?.let { directoryBytes(it.folder) } ?: home)
+        return newTab(title, root, folder)
     }
 
-    private fun newTab(title: String, folder: ByteArray): ShellTab =
-        ShellTab(TerminalSession(nextId++, home, folder, viewModelScope), title)
+    private fun newTab(title: String, root: File, folder: String?): ShellTab =
+        ShellTab(TerminalSession(nextId++, home, tabDirectory(root, folder), viewModelScope), title, folder)
+
+    private fun tabDirectory(root: File, folder: String?): ByteArray? =
+        if (folder == null) directoryBytes(root.path)
+        else runCatching { directoryBytes(workspacePath(root, folder).path) }.getOrNull()
 
     fun newSession() {
-        val tab = newTab()
+        appendTab(newTab())
+    }
+
+    suspend fun openFolderSession(root: File, folder: String): String? {
+        val project = activeProjectFlow.value
+        val relative = withContext(Dispatchers.IO) {
+            runCatching {
+                val directory = terminalFolder(root, folder)
+                root.canonicalFile.toPath().relativize(directory.toPath()).toString()
+            }
+        }.getOrElse { return it.message ?: "Could not open this folder." }
+        if (project != activeProjectFlow.value || root != filesRoot()) return "The active workspace has changed."
+        appendTab(newTab(root, relative.ifEmpty { null }))
+        return null
+    }
+
+    private fun appendTab(tab: ShellTab) {
         val current = workspace.value
         updateState(placeInFocusedPane(current.copy(tabs = current.tabs + tab), tab.id))
     }

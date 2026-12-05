@@ -70,6 +70,12 @@ New tabs and split panes start in the project folder and keep Vireo’s private 
 
 Vireo automatically saves each project’s tab names and order, focused tab, split direction, pane positions and divider sizes. Reopen the project after relaunch to start fresh shells in that layout. Shell processes, scrollback and environment variables live for the duration of the app process.
 
+## Files
+
+Open a workspace, then choose **Files** from the phone menu or the tablet and foldable rail. The file list starts at the workspace’s starting folder. Use the path bar or Back to move up, and the search button to filter the current folder. **File options** includes refresh and hidden files.
+
+Tap **Open terminal here** to start a new tab in the displayed directory, or choose it from a folder’s row menu to open that directory directly. The project remembers the starting directory of each such tab when restoring its layout. Within the scratch terminal, Files starts in Vireo’s private home. Browsing stays inside the workspace and follows Android’s normal filesystem permissions.
+
 ## Licensing
 
 Original Vireo code is GPL-3.0-only. The APK includes the project license and upstream native license notices in its assets. libghostty-vt is MIT-licensed and retains its upstream copyright and license.

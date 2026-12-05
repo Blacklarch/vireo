@@ -24,6 +24,7 @@ internal data class SavedLayout(
     val sideBySide: Float = DefaultSplitFraction,
     val stacked: Float = DefaultSplitFraction,
     val maximized: Boolean = false,
+    val folders: List<String?> = emptyList(),
 )
 
 internal class ProjectStore(context: Context) {
@@ -38,6 +39,7 @@ internal class ProjectStore(context: Context) {
                 val item = saved.getJSONObject(index)
                 val layout = item.getJSONObject("layout")
                 val titles = layout.getJSONArray("titles")
+                val folders = layout.optJSONArray("folders")
                 SavedProject(
                     item.getString("id"), item.getString("name"), item.getString("folder"),
                     SavedLayout(
@@ -50,6 +52,9 @@ internal class ProjectStore(context: Context) {
                         sideBySide = layout.optDouble("sideBySide", 0.5).toFloat().coerceIn(0.01f, 0.99f),
                         stacked = layout.optDouble("stacked", 0.5).toFloat().coerceIn(0.01f, 0.99f),
                         maximized = layout.optBoolean("maximized"),
+                        folders = List(titles.length()) { tab ->
+                            folders?.takeUnless { it.isNull(tab) }?.optString(tab)?.takeIf { it.isNotEmpty() }
+                        },
                     ),
                 )
             }.getOrNull()
@@ -65,7 +70,8 @@ internal class ProjectStore(context: Context) {
                     .put("titles", JSONArray(layout.titles)).put("primary", layout.primary)
                     .put("secondary", layout.secondary).put("focused", layout.focused)
                     .put("axis", layout.axis.name).put("sideBySide", layout.sideBySide.toDouble())
-                    .put("stacked", layout.stacked.toDouble()).put("maximized", layout.maximized)))
+                    .put("stacked", layout.stacked.toDouble()).put("maximized", layout.maximized)
+                    .put("folders", JSONArray(layout.folders))))
         }
         preferences.edit().putString("items", items.toString()).apply()
     }

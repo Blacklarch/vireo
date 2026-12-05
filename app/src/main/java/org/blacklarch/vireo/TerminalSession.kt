@@ -50,7 +50,7 @@ internal data class SessionState(
 internal class TerminalSession(
     val id: Int,
     private val home: ByteArray,
-    var startingDirectory: ByteArray,
+    var startingDirectory: ByteArray?,
     private val scope: CoroutineScope,
 ) {
     private val geometry = MutableStateFlow<Grid?>(null)
@@ -111,8 +111,9 @@ internal class TerminalSession(
             var frame: TerminalFrame? = null
             var error: String? = null
             try {
+                val start = directory ?: throw IOException("The starting folder is outside the workspace or unavailable.")
                 var grid = geometry.filterNotNull().first()
-                handle = NativeTerminal.open(grid.columns, grid.rows, grid.width, grid.height, home, directory)
+                handle = NativeTerminal.open(grid.columns, grid.rows, grid.width, grid.height, home, start)
                 frame = TerminalFrame.decode(NativeTerminal.snapshot(handle))
                 stateFlow.value = SessionState(SessionStatus.Active, frame)
                 var delayMs = 16L
