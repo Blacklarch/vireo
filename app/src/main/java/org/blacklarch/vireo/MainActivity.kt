@@ -56,12 +56,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        workspace.windowStarted()
         TerminalService.sync(this)
     }
 
     override fun onStop() {
         // Shells may have changed folders since the last tab change.
         workspace.persistSession()
+        workspace.windowStopped()
         super.onStop()
     }
 

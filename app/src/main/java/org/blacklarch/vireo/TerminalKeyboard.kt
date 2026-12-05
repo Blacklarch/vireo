@@ -20,6 +20,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -28,11 +29,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,7 +66,8 @@ internal enum class AccessoryKey(val label: String, val title: String, private v
 /** Key and strip sizes. Large screens get taller keys that span more of the width, like a tablet keyboard. */
 internal data class KeyboardMetrics(val keyHeight: Dp, val large: Boolean) {
     val stripKeyHeight get() = if (large) 48.dp else 40.dp
-    val stripKeyWidth get() = if (large) 56.dp else 40.dp
+    // With the 4dp gap this gives phone strip keys a 48dp-wide touch target.
+    val stripKeyWidth get() = if (large) 56.dp else 44.dp
     val rowMaxWidth get() = if (large) 1120.dp else 720.dp
     val gap get() = if (large) 6.dp else 4.dp
     val letterSize get() = if (large) 21.sp else 16.sp
@@ -83,8 +87,42 @@ internal data class KeyboardMetrics(val keyHeight: Dp, val large: Boolean) {
     }
 }
 
+// Key sizes are fixed, so labels follow the system font size only up to this limit; beyond it
+// a key's corner symbol would overlap its letter. Android's own keyboards behave the same way.
+private const val KeyFontScaleLimit = 1.3f
+
+@Composable
+private fun KeyboardFontScale(content: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    CompositionLocalProvider(
+        LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(KeyFontScaleLimit)),
+        content = content,
+    )
+}
+
 @Composable
 internal fun AccessoryRow(
+    accessories: List<AccessoryKey>,
+    active: Boolean,
+    metrics: KeyboardMetrics,
+    send: (TerminalInput) -> Unit,
+) = KeyboardFontScale { AccessoryRowContent(accessories, active, metrics, send) }
+
+@Composable
+internal fun TerminalKeyboard(
+    accessories: List<AccessoryKey>,
+    active: Boolean,
+    metrics: KeyboardMetrics,
+    send: (TerminalInput) -> Unit,
+    onSystemKeyboard: () -> Unit,
+    onHide: () -> Unit,
+    onConfigure: () -> Unit,
+) = KeyboardFontScale {
+    TerminalKeyboardContent(accessories, active, metrics, send, onSystemKeyboard, onHide, onConfigure)
+}
+
+@Composable
+private fun AccessoryRowContent(
     accessories: List<AccessoryKey>,
     active: Boolean,
     metrics: KeyboardMetrics,
@@ -100,7 +138,7 @@ internal fun AccessoryRow(
 }
 
 @Composable
-internal fun TerminalKeyboard(
+private fun TerminalKeyboardContent(
     accessories: List<AccessoryKey>,
     active: Boolean,
     metrics: KeyboardMetrics,

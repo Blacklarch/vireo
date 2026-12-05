@@ -394,6 +394,21 @@ internal class TerminalWorkspace(application: Application, val appearance: Appea
         if (enabled) persistSession() else sessionStore.clear()
     }
 
+    // A replaced window stops after its successor starts, so visibility is a count, not a flag.
+    private var startedWindows = 0
+
+    /** Sessions keep reading output in the background but only build frames while a window is visible. */
+    fun windowStarted() {
+        startedWindows++
+        TerminalSession.appVisible = true
+        workspace.value.tabs.forEach { it.session.wake() }
+    }
+
+    fun windowStopped() {
+        startedWindows = (startedWindows - 1).coerceAtLeast(0)
+        TerminalSession.appVisible = startedWindows > 0
+    }
+
     /** Saves tab names, folders and layout so they can reopen if Android stops the process. */
     fun persistSession() {
         if (!started || !restoreTabsFlow.value) return

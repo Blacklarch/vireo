@@ -3,10 +3,11 @@ package org.blacklarch.vireo
 
 import android.content.ClipboardManager
 import android.content.Context
-import android.os.Bundle
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Typeface
+import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
 import android.text.Selection
@@ -16,7 +17,10 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeProvider
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -55,7 +59,17 @@ internal class TerminalView(context: Context) : View(context) {
             field = value
             if (value == null) clearTextSelection()
             invalidate()
+            if (accessibility.isEnabled && !contentChangePending) {
+                // Screen readers re-read the rows at most a few times per second.
+                contentChangePending = true
+                postDelayed(::reportContentChange, 250)
+            }
         }
+
+    private val accessibility = context.getSystemService(AccessibilityManager::class.java)
+    private var contentChangePending = false
+    private var focusedRow = NO_ROW
+    private var hoveredRow = NO_ROW
 
     private var normal: Typeface = Typeface.MONOSPACE
     private var italic: Typeface = Typeface.create(normal, Typeface.ITALIC)
@@ -66,6 +80,10 @@ internal class TerminalView(context: Context) : View(context) {
     private var cellWidth = ceil(paint.measureText("M")).toInt().coerceAtLeast(1)
     private var cellHeight = ceil(paint.fontSpacing).toInt().coerceAtLeast(1)
     private var baseline = -paint.fontMetrics.ascent
+    // Letter spacing that makes each ASCII glyph advance exactly one cell, so runs of plain
+    // text can be drawn with one call instead of one call per cell.
+    private var runSpacing = runSpacing()
+    private val runText = CharArray(512)
     private var inputConnectionGeneration = 0
     private var deadKey = 0
     private var scrollDistance = 0f
@@ -131,12 +149,22 @@ internal class TerminalView(context: Context) : View(context) {
         paint.typeface = normal
         paint.isFakeBoldText = false
         paint.isStrikeThruText = false
+        paint.letterSpacing = 0f
         cellWidth = ceil(paint.measureText("M")).toInt().coerceAtLeast(1)
         cellHeight = ceil(paint.fontSpacing).toInt().coerceAtLeast(1)
         baseline = -paint.fontMetrics.ascent
+        runSpacing = runSpacing()
         scrollDistance = 0f
         reportGrid(width, height)
         invalidate()
+    }
+
+    private fun runSpacing(): Float {
+        val spacing = paint.letterSpacing
+        paint.letterSpacing = 0f
+        val advance = paint.measureText("M")
+        paint.letterSpacing = spacing
+        return (cellWidth - advance) / paint.textSize
     }
 
     private fun scaledFontSize(size: Int) =
@@ -168,12 +196,19 @@ internal class TerminalView(context: Context) : View(context) {
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
         canvas.translate(paddingLeft.toFloat(), paddingTop.toFloat())
 
-        frame.cells.forEachIndexed { index, cell ->
-            if (cell.background != frame.background) {
-                val x = (index % frame.columns * cellWidth).toFloat()
-                val y = (index / frame.columns * cellHeight).toFloat()
-                paint.color = cell.background
-                canvas.drawRect(x, y, x + cellWidth, y + cellHeight, paint)
+        // Merge neighbouring cells that share a background color into one rectangle.
+        for (row in 0 until frame.rows) {
+            var column = 0
+            while (column < frame.columns) {
+                val color = frame.cells[row * frame.columns + column].background
+                var end = column + 1
+                while (end < frame.columns && frame.cells[row * frame.columns + end].background == color) end++
+                if (color != frame.background) {
+                    paint.color = color
+                    val y = (row * cellHeight).toFloat()
+                    canvas.drawRect((column * cellWidth).toFloat(), y, (end * cellWidth).toFloat(), y + cellHeight, paint)
+                }
+                column = end
             }
         }
 
@@ -188,32 +223,57 @@ internal class TerminalView(context: Context) : View(context) {
         }
 
         selectionOverlay.drawHighlight(canvas)
-        frame.cells.forEachIndexed { index, cell ->
-            if (cell.span <= 0) return@forEachIndexed
-            if (cell.flags and 32 != 0) return@forEachIndexed // Conceal.
-            if (cell.text.isEmpty() && cell.flags and 0x7c0 == 0) return@forEachIndexed
-            val x = (index % frame.columns * cellWidth).toFloat()
-            val y = (index / frame.columns * cellHeight).toFloat()
-            val span = min(cell.span, frame.columns - index % frame.columns) * cellWidth
-            paint.color = if (index == frame.cursor && drawCursor && frame.cursorStyle == 1) {
-                frame.background
-            } else {
-                cell.foreground
-            }
-            if (cell.flags and 4 != 0) paint.alpha = 160
-            paint.typeface = if (cell.flags and 2 != 0) italic else normal
-            paint.isFakeBoldText = cell.flags and 1 != 0
-            paint.isStrikeThruText = cell.flags and 64 != 0
+        val invertCursor = drawCursor && frame.cursorStyle == 1
+        for (row in 0 until frame.rows) {
+            var column = 0
+            while (column < frame.columns) {
+                val index = row * frame.columns + column
+                val cell = frame.cells[index]
+                if (cell.span <= 0 || cell.flags and 32 != 0 || // Concealed.
+                    cell.text.isEmpty() && cell.flags and 0x7c0 == 0
+                ) {
+                    column++
+                    continue
+                }
+                val color = if (index == frame.cursor && invertCursor) frame.background else cell.foreground
+                var end = column + 1
+                if (isRunText(cell) && index != frame.cursor) {
+                    runText[0] = cell.text[0]
+                    while (end < frame.columns && end - column < runText.size) {
+                        val next = frame.cells[row * frame.columns + end]
+                        if (!isRunText(next) || next.foreground != cell.foreground || next.flags != cell.flags ||
+                            row * frame.columns + end == frame.cursor
+                        ) break
+                        runText[end - column] = next.text[0]
+                        end++
+                    }
+                    paint.letterSpacing = runSpacing
+                } else {
+                    paint.letterSpacing = 0f
+                }
+                val x = (column * cellWidth).toFloat()
+                val y = (row * cellHeight).toFloat()
+                val width = (if (end - column == 1) min(cell.span, frame.columns - column) else end - column) * cellWidth
+                paint.color = color
+                if (cell.flags and 4 != 0) paint.alpha = 160
+                paint.typeface = if (cell.flags and 2 != 0) italic else normal
+                paint.isFakeBoldText = cell.flags and 1 != 0
+                paint.isStrikeThruText = cell.flags and 64 != 0
 
-            canvas.save()
-            canvas.clipRect(x, y, x + span, y + cellHeight)
-            canvas.drawText(cell.text, x, y + baseline, paint)
-            if (cell.flags and 0x700 != 0) canvas.drawRect(
-                x, y + cellHeight - 2f, x + span, y + cellHeight - 1f, paint,
-            )
-            if (cell.flags and 128 != 0) canvas.drawRect(x, y, x + span, y + 1f, paint)
-            canvas.restore()
+                canvas.save()
+                canvas.clipRect(x, y, x + width, y + cellHeight)
+                if (end - column > 1 || paint.letterSpacing != 0f) {
+                    canvas.drawText(runText, 0, end - column, x, y + baseline, paint)
+                } else {
+                    canvas.drawText(cell.text, x, y + baseline, paint)
+                }
+                if (cell.flags and 0x700 != 0) canvas.drawRect(x, y + cellHeight - 2f, x + width, y + cellHeight - 1f, paint)
+                if (cell.flags and 128 != 0) canvas.drawRect(x, y, x + width, y + 1f, paint)
+                canvas.restore()
+                column = end
+            }
         }
+        paint.letterSpacing = 0f
 
         if (drawCursor) {
             paint.color = frame.cursorColor
@@ -235,10 +295,112 @@ internal class TerminalView(context: Context) : View(context) {
         selectionOverlay.drawHandles(canvas)
     }
 
+    /** A cell that holds one printable ASCII character, which can join a text run. */
+    private fun isRunText(cell: TerminalCell) =
+        cell.span == 1 && cell.text.length == 1 && cell.text[0].code in 0x21..0x7e
+
     override fun onTouchEvent(event: MotionEvent): Boolean =
         selectionOverlay.handleTouch(event) || gestures.onTouchEvent(event)
 
     fun clearTextSelection(): Boolean = selectionOverlay.clear()
+
+    // Each terminal row is a virtual accessibility node, so TalkBack can read the screen line
+    // by line, by swiping or by touch, while the view keeps its "Terminal screen" label.
+    private val rows = object : AccessibilityNodeProvider() {
+        override fun createAccessibilityNodeInfo(virtualViewId: Int): AccessibilityNodeInfo? {
+            if (virtualViewId == AccessibilityNodeProvider.HOST_VIEW_ID) {
+                val info = AccessibilityNodeInfo(this@TerminalView)
+                onInitializeAccessibilityNodeInfo(info)
+                val current = frame ?: return info
+                for (row in 0 until current.rows) {
+                    if (current.rowText(row).isNotEmpty()) info.addChild(this@TerminalView, row)
+                }
+                return info
+            }
+            val current = frame ?: return null
+            if (virtualViewId !in 0 until current.rows) return null
+            return AccessibilityNodeInfo(this@TerminalView, virtualViewId).apply {
+                packageName = context.packageName
+                className = "android.widget.TextView"
+                setParent(this@TerminalView)
+                text = current.rowText(virtualViewId)
+                isVisibleToUser = true
+                isEnabled = true
+                setBoundsInScreen(rowBounds(virtualViewId))
+                isAccessibilityFocused = focusedRow == virtualViewId
+                addAction(
+                    if (focusedRow == virtualViewId) AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_ACCESSIBILITY_FOCUS
+                    else AccessibilityNodeInfo.AccessibilityAction.ACTION_ACCESSIBILITY_FOCUS,
+                )
+            }
+        }
+
+        override fun performAction(virtualViewId: Int, action: Int, arguments: Bundle?): Boolean {
+            if (virtualViewId == AccessibilityNodeProvider.HOST_VIEW_ID) return performAccessibilityAction(action, arguments)
+            return when (action) {
+                AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS -> {
+                    if (focusedRow == virtualViewId) return false
+                    if (focusedRow != NO_ROW) sendRowEvent(focusedRow, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED)
+                    focusedRow = virtualViewId
+                    sendRowEvent(virtualViewId, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED)
+                    true
+                }
+                AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS -> {
+                    if (focusedRow != virtualViewId) return false
+                    focusedRow = NO_ROW
+                    sendRowEvent(virtualViewId, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED)
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider = rows
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        if (!accessibility.isTouchExplorationEnabled) return super.dispatchHoverEvent(event)
+        val current = frame
+        val row = if (current == null || event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) NO_ROW else {
+            ((event.y - paddingTop) / cellHeight).toInt().takeIf { it in 0 until current.rows && current.rowText(it).isNotEmpty() }
+                ?: NO_ROW
+        }
+        if (row != hoveredRow) {
+            val previous = hoveredRow
+            hoveredRow = row
+            if (row != NO_ROW) sendRowEvent(row, AccessibilityEvent.TYPE_VIEW_HOVER_ENTER)
+            if (previous != NO_ROW) sendRowEvent(previous, AccessibilityEvent.TYPE_VIEW_HOVER_EXIT)
+        }
+        return row != NO_ROW || super.dispatchHoverEvent(event)
+    }
+
+    private fun rowBounds(row: Int): Rect {
+        val location = IntArray(2)
+        getLocationOnScreen(location)
+        val top = location[1] + paddingTop + row * cellHeight
+        return Rect(location[0], top, location[0] + width, top + cellHeight)
+    }
+
+    private fun sendRowEvent(row: Int, type: Int) {
+        if (!accessibility.isEnabled) return
+        val event = AccessibilityEvent(type).apply {
+            packageName = context.packageName
+            className = "android.widget.TextView"
+            setSource(this@TerminalView, row)
+            frame?.takeIf { row < it.rows }?.let { text.add(it.rowText(row)) }
+        }
+        parent?.requestSendAccessibilityEvent(this, event)
+    }
+
+    private fun reportContentChange() {
+        contentChangePending = false
+        if (!accessibility.isEnabled) return
+        val event = AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED).apply {
+            contentChangeTypes = AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE
+        }
+        event.setSource(this)
+        parent?.requestSendAccessibilityEvent(this, event)
+    }
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
@@ -425,6 +587,7 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     private companion object {
+        const val NO_ROW = -1
         val specialKeys = setOf(
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DEL,
             KeyEvent.KEYCODE_FORWARD_DEL, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_TAB,

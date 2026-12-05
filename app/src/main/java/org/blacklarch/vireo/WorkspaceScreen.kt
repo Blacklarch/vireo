@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.blacklarch.vireo
 
+import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -40,17 +43,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.window.layout.FoldingFeature
+import kotlinx.coroutines.delay
 
 private enum class LibraryPage { Workspaces, Files, Connections }
 
@@ -372,6 +381,16 @@ private fun TerminalPane(
 
     val terminalColors = LocalTerminalColors.current
     val typeface = LocalTerminalTypeface.current
+    // With TalkBack on, new output in the focused pane is read aloud once it settles.
+    val speaking = rememberTouchExploration()
+    var announcement by remember { mutableStateOf("") }
+    if (speaking && focused) {
+        val speech = remember(session) { TerminalSpeech() }
+        LaunchedEffect(state.frame) {
+            delay(400)
+            state.frame?.let(speech::update)?.let { announcement = it }
+        }
+    }
     Box(frame.background(Color(terminalColors.background))) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
@@ -400,6 +419,15 @@ private fun TerminalPane(
                 it.frame = state.frame
             },
         )
+        // Compose leaves out nodes hidden under a later sibling, so this sits above the terminal.
+        // Read the text here, not inside the semantics block, so a change recomposes this node.
+        val spoken = announcement
+        Box(Modifier.align(Alignment.BottomEnd).size(1.dp).clearAndSetSemantics {
+            if (spoken.isNotEmpty()) {
+                liveRegion = LiveRegionMode.Polite
+                contentDescription = spoken
+            }
+        })
 
         if (state.status == SessionStatus.Ended || state.status == SessionStatus.Error) {
             Column(
@@ -429,4 +457,17 @@ private fun TerminalPane(
             )
         }
     }
+}
+
+@Composable
+private fun rememberTouchExploration(): Boolean {
+    val context = LocalContext.current
+    val manager = remember(context) { context.getSystemService(AccessibilityManager::class.java) }
+    var enabled by remember(manager) { mutableStateOf(manager.isTouchExplorationEnabled) }
+    DisposableEffect(manager) {
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { enabled = it }
+        manager.addTouchExplorationStateChangeListener(listener)
+        onDispose { manager.removeTouchExplorationStateChangeListener(listener) }
+    }
+    return enabled
 }

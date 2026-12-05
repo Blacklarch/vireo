@@ -2,21 +2,21 @@
 package org.blacklarch.vireo
 
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.selects.onTimeout
-import kotlinx.coroutines.selects.select
 
 internal object NativeTerminal {
     init { System.loadLibrary("vireo") }
@@ -29,6 +29,9 @@ internal object NativeTerminal {
     external fun resize(handle: Long, columns: Int, rows: Int, width: Int, height: Int)
     external fun scroll(handle: Long, rows: Int)
     external fun pump(handle: Long): Int
+    /** Blocks until output arrives, [wake] is called or [timeoutMs] passes. */
+    external fun waitForActivity(handle: Long, timeoutMs: Int)
+    external fun wake(handle: Long)
     external fun snapshot(handle: Long): IntArray
     external fun theme(handle: Long, colors: IntArray, cursorStyle: Int, applyCursor: Boolean)
     external fun pid(handle: Long): Int
@@ -74,11 +77,23 @@ internal class TerminalSession(
     private var closed = false
     private var input = Channel<TerminalInput>(64)
     private var worker: Job? = null
+    // The open native handle, guarded so other threads can wake the worker without racing close.
+    private val handleLock = Any()
+    private var liveHandle = 0L
+    private val themeWatcher = scope.launch {
+        combine(colors, cursor) { _, _ -> }.drop(1).collect { wake() }
+    }
 
     init { restart() }
 
     fun resize(grid: Grid) {
         geometry.value = grid
+        wake()
+    }
+
+    /** Interrupts the worker's wait so it handles input, resizes and theme changes at once. */
+    fun wake() = synchronized(handleLock) {
+        if (liveHandle != 0L) NativeTerminal.wake(liveHandle)
     }
 
     fun send(event: TerminalInput) {
@@ -92,6 +107,7 @@ internal class TerminalSession(
             inputWarningFlow.value = true
         } else {
             inputWarningFlow.value = input.trySend(event).isFailure
+            wake()
         }
     }
 
@@ -109,8 +125,10 @@ internal class TerminalSession(
     fun close() {
         closed = true
         ssh?.clearPassword()
+        themeWatcher.cancel()
         worker?.cancel()
         input.cancel()
+        wake()
     }
 
     fun trustHostKey(fingerprint: String) {
@@ -161,14 +179,15 @@ internal class TerminalSession(
                 NativeTerminal.theme(handle, appliedColors.encode(), appliedCursor.native, true)
                 frame = TerminalFrame.decode(NativeTerminal.snapshot(handle))
                 stateFlow.value = SessionState(SessionStatus.Active, frame)
-                var delayMs = 16L
+                synchronized(handleLock) { liveHandle = handle }
+                // Output is read as soon as it arrives, but frames are published at most once per
+                // FRAME_MS and only while Vireo is on screen. Idle sessions sleep in the kernel.
+                var dirty = false
+                var published = SystemClock.uptimeMillis()
                 while (isActive) {
-                    val first = awaitInput(queue, delayMs)
-                    if (first != null) {
-                        sendToPty(handle, first)
-                        repeat(15) {
-                            queue.tryReceive().getOrNull()?.let { sendToPty(handle, it) }
-                        }
+                    var handled = false
+                    repeat(16) {
+                        queue.tryReceive().getOrNull()?.let { sendToPty(handle, it); handled = true }
                     }
                     val newGrid = geometry.value ?: grid
                     val resized = newGrid != grid
@@ -185,11 +204,18 @@ internal class TerminalSession(
                         NativeTerminal.theme(handle, appliedColors.encode(), appliedCursor.native, cursorChanged)
                     }
                     val result = NativeTerminal.pump(handle)
-                    val changed = themed || resized || first != null || result and 1 != 0
-                    if (changed) frame = TerminalFrame.decode(NativeTerminal.snapshot(handle))
-                    if (result and 2 != 0) break
-                    if (changed) stateFlow.value = SessionState(SessionStatus.Active, frame)
-                    delayMs = if (changed) 16 else 40
+                    if (themed || resized || handled || result and 1 != 0) dirty = true
+                    val ended = result and 2 != 0
+                    val now = SystemClock.uptimeMillis()
+                    if (dirty && (ended || appVisible && now - published >= FRAME_MS)) {
+                        frame = TerminalFrame.decode(NativeTerminal.snapshot(handle))
+                        dirty = false
+                        published = now
+                        if (!ended) stateFlow.value = SessionState(SessionStatus.Active, frame)
+                    }
+                    if (ended) break
+                    val timeout = if (dirty && appVisible) (FRAME_MS - (now - published)).coerceAtLeast(1) else IDLE_MS
+                    NativeTerminal.waitForActivity(handle, timeout.toInt())
                 }
             } catch (failure: UnverifiedHost) {
                 hostKey = failure.fingerprint
@@ -200,6 +226,7 @@ internal class TerminalSession(
                 error = failure.message ?: "Could not load the native terminal"
             } finally {
                 pid = 0
+                synchronized(handleLock) { liveHandle = 0L }
                 if (handle != 0L) NativeTerminal.close(handle)
                 remote?.close()
                 if (hostKey == null || !isActive) ssh?.clearPassword()
@@ -211,14 +238,6 @@ internal class TerminalSession(
             }
         }
     }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private suspend fun awaitInput(queue: Channel<TerminalInput>, delayMs: Long): TerminalInput? =
-        select {
-            // Pick the receive or the timer atomically so a keystroke at the polling deadline is kept.
-            queue.onReceive { it }
-            onTimeout(delayMs) { null }
-        }
 
     private fun sendToPty(handle: Long, event: TerminalInput) {
         when (event) {
@@ -239,5 +258,14 @@ internal class TerminalSession(
             }
             is TerminalInput.Scroll -> NativeTerminal.scroll(handle, event.rows)
         }
+    }
+
+    companion object {
+        private const val FRAME_MS = 16L
+        // A safety net only: input, resizes, theme changes and visibility changes wake the worker.
+        private const val IDLE_MS = 1000L
+
+        /** False while Vireo is in the background, so sessions skip building frames nobody sees. */
+        @Volatile var appVisible = true
     }
 }
