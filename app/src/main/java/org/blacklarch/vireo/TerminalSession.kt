@@ -4,6 +4,7 @@ package org.blacklarch.vireo
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,7 +13,8 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 
 internal object NativeTerminal {
     init { System.loadLibrary("vireo") }
@@ -99,7 +101,7 @@ internal class TerminalSession(
                 stateFlow.value = SessionState(SessionStatus.Active, frame)
                 var delayMs = 16L
                 while (isActive) {
-                    val first = withTimeoutOrNull(delayMs) { queue.receive() }
+                    val first = awaitInput(queue, delayMs)
                     if (first != null) {
                         sendToPty(handle, first)
                         repeat(15) {
@@ -133,6 +135,14 @@ internal class TerminalSession(
             }
         }
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun awaitInput(queue: Channel<TerminalInput>, delayMs: Long): TerminalInput? =
+        select {
+            // Pick the receive or the timer atomically so a keystroke at the polling deadline is kept.
+            queue.onReceive { it }
+            onTimeout(delayMs) { null }
+        }
 
     private fun sendToPty(handle: Long, event: TerminalInput) {
         when (event) {

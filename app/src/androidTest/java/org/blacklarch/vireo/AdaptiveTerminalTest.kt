@@ -47,6 +47,19 @@ class AdaptiveTerminalTest {
             waitForShell("Shell 1")
             enter("Shell 1", "printf '\\n%s%s:%s\\n' RE SUMED \"\$VIREO_PROBE\"")
             waitForText("Shell 1", "RESUMED:FIRST")
+
+            val connection = onMain { checkNotNull(pane("Shell 1")).onCreateInputConnection(EditorInfo()) }
+            onMain { connection.commitText("export VIREO_KEYS=", 1) }
+            val repeatedInput = "aabbcc".repeat(8)
+            repeatedInput.forEach { char ->
+                onMain { connection.commitText(char.toString(), 1) }
+                SystemClock.sleep(11)
+            }
+            onMain { connection.commitText("\n", 1) }
+            enter("Shell 1",
+                "if [ \"\$VIREO_KEYS\" = '$repeatedInput' ]; then printf '\\n%s%s\\n' KEY S_OK; fi")
+            waitForText("Shell 1", "KEYS_OK")
+
             click("Choose session")
             click("Close Shell 2")
             click("Done")
