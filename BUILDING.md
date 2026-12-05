@@ -1,6 +1,8 @@
 # Build and test Vireo
 
-Vireo runs on ARM64 Android 12 and newer and targets Android 16 (API 36). Tap a terminal or choose **Keyboard** from the terminal options to show the preferred keyboard. Vireo's dark keyboard has Shift, symbols, long-press alternates, and one-shot Ctrl and Alt. Use **IME** or **Use system keyboard** to open Android's keyboard, and **Use Vireo keyboard** in terminal options to switch back. **Accessory keys** lets you choose which shortcuts appear. Vireo remembers the keyboard choice and shortcuts. Swipe down over the terminal to read earlier output. Enter `exit` to close the shell, then tap **Restart** to open a fresh one. The local shell runs as the ordinary app UID and starts in Vireo's private files directory.
+Vireo runs on ARM64 Android 12 and newer and targets Android 16 (API 36). Tap a terminal to show the keyboard. By default this is Android's own keyboard with a row of terminal keys above it. Vireo's keyboard is an alternative, with Shift, symbols, long-press alternates, and one-shot Ctrl and Alt. Switch between them with **Use Vireo keyboard** and **Use system keyboard** in terminal options, or set the default in **Settings › Keyboard**. **Accessory keys** lets you choose which shortcuts appear. Vireo remembers the keyboard choice and shortcuts. Swipe down over the terminal to read earlier output. Enter `exit` to close the shell, then tap **Restart** to open a fresh one. The local shell runs as the ordinary app UID and starts in Vireo's private files directory. It keeps command history in `~/.config/vireo/history`.
+
+On first launch, an optional welcome dialog asks which keyboard to use and whether to keep sessions running in the background. **Skip** keeps the defaults. Both choices can be changed later in Settings.
 
 ## Toolchain
 
@@ -31,7 +33,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
-The smoke suite checks the shell UID, PTY resize, VT color and graphemes, a VT reply round trip, Ctrl+C, process cleanup, Android input delivery and a Canvas pixel from shell output. CI assembles the app and instrumentation APK, runs lint, and checks 16 KB zip alignment. The device suite requires an Android target.
+The tests mark the welcome dialog as seen before launching the app. The smoke suite checks the shell UID, PTY resize, VT color and graphemes, a VT reply round trip, Ctrl+C, process cleanup, Android input delivery and a Canvas pixel from shell output. CI assembles the app and instrumentation APK, runs lint, and checks 16 KB zip alignment. The device suite requires an Android target.
 
 ## Sessions and panes
 
@@ -58,9 +60,20 @@ Choose **Paste** in terminal options to paste into the focused shell. On a physi
 
 ## Settings
 
-Open **Settings** from the phone navigation menu or the tablet and foldable rail. **Terminal** sets the font size from 10 to 26 sp and updates the terminal grid and shell dimensions. **Keyboard** sets the keyboard that opens when you tap the terminal. Quick switches in the terminal change the keyboard for the current app session.
+Open **Settings** from the phone navigation menu or the tablet and foldable rail. Use the search field to find a setting by name.
 
-**Shortcut keys** controls the accessory row above either keyboard. The Ctrl and Alt modifiers are specific to Vireo’s keyboard. You can also open these controls directly through **Accessory keys** in terminal options. Font size, the default keyboard and shortcut selections survive app restarts.
+- **Appearance** chooses a light, dark or system-following theme. **Material You colors** uses colors from the wallpaper instead of Vireo's lavender theme. Dark lavender is the default.
+- **Terminal** sets the font size from 10 to 26 sp and updates the terminal grid and shell dimensions. It also chooses the color scheme, a font and the cursor shape (block, bar or underline). **Match app theme** follows the app's light or dark colors. Vireo dark, Vireo light, Solarized dark and Solarized light are fixed schemes. **Import font** copies a monospace `.ttf` or `.otf` file into Vireo's private storage. Vireo rejects proportional fonts and files over 32 MB.
+- **Keyboard** sets the keyboard that opens when you tap the terminal. Quick switches in the terminal change the keyboard for the current app session.
+- **Sessions** controls background sessions and tab restore, described below.
+
+**Shortcut keys** controls the accessory row above either keyboard. The Ctrl and Alt modifiers are specific to Vireo's keyboard. You can also open these controls directly through **Accessory keys** in terminal options. All settings survive app restarts.
+
+## Background sessions and restore
+
+With **Keep sessions running** on, leaving Vireo with Home or Back keeps the shells running. A low-priority notification shows how many sessions are open while Vireo is in the background. Tap it to return, or choose **Exit** to end every session. On Android 13 and newer, Vireo asks for notification permission. Without it the notification is hidden, but the service still runs. **Exit Vireo** in terminal options also ends all sessions and closes the app. With the setting off, Back ends the sessions as before.
+
+**Restore tabs** saves the open local tabs: their names, each shell's current folder, and the pane layout. If Android stops Vireo, or after a force stop or reinstall, the next launch reopens those tabs as fresh shells in the saved folders. Running programs, scrollback and environment variables are not restored, and SSH tabs must be reopened from Connections. Android can still stop a background service when memory is low.
 
 ## Workspaces
 
