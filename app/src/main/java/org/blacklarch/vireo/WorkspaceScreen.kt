@@ -143,7 +143,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
             val density = LocalDensity.current
             val width = maxWidth
             val height = maxHeight
-            val keyHeight = ((height - 160.dp) / 4).coerceIn(25.dp, 48.dp)
+            val keyboardMetrics = KeyboardMetrics.forWindow(width, height)
             val vertical = fold?.takeIf { it.orientation == FoldingFeature.Orientation.VERTICAL }
             val gap = vertical?.let {
                 with(density) { HingeGap((it.bounds.left - origin.x).toDp(), (it.bounds.right - origin.x).toDp()) }
@@ -153,8 +153,8 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                 with(density) { HingeGap((it.bounds.top - origin.y).toDp(), (it.bounds.bottom - origin.y).toDp()) }
             }?.takeIf { it.start > 0.dp && it.end < height }
             val keyboardHeight = when {
-                customKeyboardVisible -> keyHeight * 4 + 69.dp
-                systemKeyboardVisible || width < 600.dp -> 47.dp
+                customKeyboardVisible -> keyboardMetrics.totalHeight
+                systemKeyboardVisible || width < 600.dp -> keyboardMetrics.stripHeight
                 else -> 0.dp
             }
             val layout = TerminalLayout.measure(width, height, showLabels, gap, horizontalGap, keyboardHeight)
@@ -275,14 +275,14 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                                 if (customKeyboardVisible) {
                                     key(activeTab.id) {
                                         TerminalKeyboard(
-                                            accessories, active = true, keyHeight, send,
+                                            accessories, active = true, keyboardMetrics, send,
                                             onSystemKeyboard = { chooseKeyboard(KeyboardKind.System) },
                                             onHide = { keyboardOpen = false },
                                             onConfigure = { openSettings(SettingsPage.Shortcuts) },
                                         )
                                     }
                                 } else {
-                                    AccessoryRow(accessories, activeStatus == SessionStatus.Active, send)
+                                    AccessoryRow(accessories, activeStatus == SessionStatus.Active, keyboardMetrics, send)
                                 }
                             }
                         }

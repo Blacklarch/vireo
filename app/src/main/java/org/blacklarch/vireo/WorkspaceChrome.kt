@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -74,10 +75,7 @@ internal fun WorkspaceToolbar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (wide) {
-            if (projectName != null) {
-                Text(projectName, Modifier.widthIn(max = 112.dp).padding(horizontal = 8.dp),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
-            }
+            WorkspaceChip(projectName, onWorkspaces)
             val tabsScroll = rememberLazyListState()
             val focusedTab = state.tabs.indexOfFirst { it.id == state.focused }
             LaunchedEffect(focusedTab) {
@@ -215,6 +213,29 @@ internal fun WorkspaceToolbar(
 }
 
 @Composable
+private fun WorkspaceChip(projectName: String?, onWorkspaces: () -> Unit) {
+    Surface(
+        onClick = onWorkspaces,
+        modifier = Modifier.padding(start = 4.dp, end = 8.dp)
+            .semantics { contentDescription = "Workspace ${projectName ?: "Scratch"}, choose workspace" },
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    ) {
+        Row(
+            Modifier.heightIn(min = 40.dp).padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Glyph(R.drawable.ic_terminal, null, 18)
+            Text(projectName ?: "Scratch", Modifier.widthIn(max = 140.dp), maxLines = 1,
+                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+            Glyph(R.drawable.ic_down, null, 16)
+        }
+    }
+}
+
+@Composable
 private fun SessionTab(tab: ShellTab, selected: Boolean, workspace: TerminalWorkspace) {
     val status by tab.session.state.collectAsState()
     Surface(
@@ -233,7 +254,11 @@ private fun SessionTab(tab: ShellTab, selected: Boolean, workspace: TerminalWork
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                StatusDot(status.status)
+                Icon(
+                    painterResource(R.drawable.ic_terminal), null, Modifier.size(16.dp),
+                    tint = if (status.status == SessionStatus.Active) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outline,
+                )
                 Text(
                     tab.title, Modifier.widthIn(max = 132.dp),
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -266,21 +291,26 @@ internal fun WorkspaceRail(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (onToggle != null) {
-                    ToolbarIcon(
-                        R.drawable.ic_menu, if (expanded) "Collapse sidebar" else "Expand sidebar",
-                        onClick = onToggle,
-                    )
-                } else {
-                    Icon(
-                        painterResource(R.drawable.vireo_mark), "Vireo",
-                        Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary,
-                    )
+            // The Vireo mark always sits at the top of the rail, so every wide layout shares one brand position.
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                VireoMark()
+                if (expanded) {
+                    Text("Vireo", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.titleLarge, maxLines = 1)
+                    if (onToggle != null) ToolbarIcon(R.drawable.ic_collapse, "Collapse sidebar", onToggle)
                 }
-                if (expanded) Text("Vireo", color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleMedium)
             }
+            if (!expanded && onToggle != null) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    ToolbarIcon(R.drawable.ic_expand, "Expand sidebar", onToggle)
+                }
+            }
+            if (expanded) HorizontalDivider(Modifier.padding(vertical = 2.dp),
+                color = MaterialTheme.colorScheme.outlineVariant)
             RailItem(R.drawable.ic_terminal, "Terminal", expanded,
                 selected = !settingsSelected && !workspacesSelected && !filesSelected && !connectionsSelected, onTerminal)
             RailItem(R.drawable.ic_workspaces, "Workspaces", expanded, selected = workspacesSelected, onWorkspaces)
@@ -289,6 +319,15 @@ internal fun WorkspaceRail(
             RailItem(R.drawable.ic_sessions, "Sessions", expanded, selected = false, onSessions)
         }
         RailItem(R.drawable.ic_settings, "Settings", expanded, selected = settingsSelected, onSettings)
+    }
+}
+
+@Composable
+internal fun VireoMark(size: Int = 48) {
+    // A plain mark, not a filled tile, so it never reads as a pressed or selected button.
+    Box(Modifier.size(size.dp), contentAlignment = Alignment.Center) {
+        Icon(painterResource(R.drawable.vireo_mark), "Vireo", Modifier.size((size * 1.05f).dp),
+            tint = MaterialTheme.colorScheme.primary)
     }
 }
 

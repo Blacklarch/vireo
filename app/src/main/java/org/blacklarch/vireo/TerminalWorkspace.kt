@@ -65,7 +65,10 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
     private val workspace = MutableStateFlow(WorkspaceState(emptyList()))
     val state = workspace.asStateFlow()
 
-    init { newSession() }
+    init {
+        writeShellRc(application.filesDir)
+        newSession()
+    }
 
     fun displayFolder(folder: String) = store.displayFolder(folder)
 

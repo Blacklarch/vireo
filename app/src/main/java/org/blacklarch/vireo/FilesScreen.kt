@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.blacklarch.vireo
 
+import android.text.format.DateUtils
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
@@ -225,6 +226,21 @@ private fun FilesOptions(hidden: Boolean, onToggleHidden: () -> Unit, onRefresh:
     }
 }
 
+private fun fileDetails(entry: WorkspaceFile, context: android.content.Context): String {
+    val size = if (entry.folder) {
+        when (val items = entry.items) {
+            null -> "Folder"
+            1 -> "1 item"
+            else -> "$items items"
+        }
+    } else Formatter.formatShortFileSize(context, entry.bytes)
+    if (entry.modified <= 0) return size
+    val age = DateUtils.getRelativeTimeSpanString(
+        entry.modified, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE,
+    )
+    return "$size · $age"
+}
+
 @Composable
 private fun FileRow(entry: WorkspaceFile, onOpen: () -> Unit, onTerminal: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
@@ -254,7 +270,7 @@ private fun FileRow(entry: WorkspaceFile, onOpen: () -> Unit, onTerminal: () -> 
                 Column(Modifier.weight(1f)) {
                     Text(entry.name, style = MaterialTheme.typography.titleMedium, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
-                    Text(if (entry.folder) "Folder" else Formatter.formatShortFileSize(context, entry.bytes),
+                    Text(fileDetails(entry, context),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (entry.folder) Glyph(R.drawable.ic_forward, null, 19)

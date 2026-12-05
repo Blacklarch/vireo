@@ -6,7 +6,13 @@ import android.system.OsConstants
 import java.io.File
 import java.io.IOException
 
-internal data class WorkspaceFile(val name: String, val folder: Boolean, val bytes: Long)
+internal data class WorkspaceFile(
+    val name: String,
+    val folder: Boolean,
+    val bytes: Long,
+    val modified: Long = 0,
+    val items: Int? = null,
+)
 
 internal fun workspacePath(root: File, relative: String): File {
     val canonicalRoot = root.canonicalFile
@@ -29,7 +35,10 @@ internal fun listWorkspaceFiles(root: File, relative: String): List<WorkspaceFil
     val files = directory.listFiles() ?: throw IOException("Vireo cannot list this folder.")
     return files.map { file ->
         val folder = file.isDirectory
-        WorkspaceFile(file.name, folder, if (folder) 0 else file.length())
+        WorkspaceFile(
+            file.name, folder, if (folder) 0 else file.length(), file.lastModified(),
+            if (folder) file.list()?.size else null,
+        )
     }.sortedWith(compareByDescending<WorkspaceFile> { it.folder }
         .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }.thenBy { it.name })
 }

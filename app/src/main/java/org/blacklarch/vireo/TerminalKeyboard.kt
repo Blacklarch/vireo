@@ -60,13 +60,41 @@ internal enum class AccessoryKey(val label: String, val title: String, private v
         else TerminalInput.Key(keyCode, modifiers)
 }
 
+/** Key and strip sizes. Large screens get taller keys that span more of the width, like a tablet keyboard. */
+internal data class KeyboardMetrics(val keyHeight: Dp, val large: Boolean) {
+    val stripKeyHeight get() = if (large) 48.dp else 40.dp
+    val stripKeyWidth get() = if (large) 56.dp else 40.dp
+    val rowMaxWidth get() = if (large) 1120.dp else 720.dp
+    val gap get() = if (large) 6.dp else 4.dp
+    val letterSize get() = if (large) 21.sp else 16.sp
+    val labelSize get() = if (large) 15.sp else 12.sp
+
+    // Strip (key + 6dp padding + 1dp divider), four key rows with three gaps, and 10dp of keyboard padding.
+    val totalHeight get() = keyHeight * 4 + stripKeyHeight + 7.dp + gap * 3 + 10.dp
+    val stripHeight get() = stripKeyHeight + 7.dp
+
+    companion object {
+        fun forWindow(width: Dp, height: Dp): KeyboardMetrics {
+            val large = width >= 600.dp && height >= 480.dp
+            val key = if (large) (height * 0.072f).coerceIn(48.dp, 64.dp)
+                else ((height - 160.dp) / 4).coerceIn(25.dp, 48.dp)
+            return KeyboardMetrics(key, large)
+        }
+    }
+}
+
 @Composable
-internal fun AccessoryRow(accessories: List<AccessoryKey>, active: Boolean, send: (TerminalInput) -> Unit) {
+internal fun AccessoryRow(
+    accessories: List<AccessoryKey>,
+    active: Boolean,
+    metrics: KeyboardMetrics,
+    send: (TerminalInput) -> Unit,
+) {
     val keys = accessories.filterNot { it.vireoOnly }
     if (keys.isEmpty()) return
     KeyboardStrip {
         keys.forEach { key ->
-            StripKey(key.label, key.title, enabled = active) { send(key.input(0)) }
+            StripKey(key.label, key.title, metrics, enabled = active) { send(key.input(0)) }
         }
     }
 }
@@ -75,7 +103,7 @@ internal fun AccessoryRow(accessories: List<AccessoryKey>, active: Boolean, send
 internal fun TerminalKeyboard(
     accessories: List<AccessoryKey>,
     active: Boolean,
-    keyHeight: Dp,
+    metrics: KeyboardMetrics,
     send: (TerminalInput) -> Unit,
     onSystemKeyboard: () -> Unit,
     onHide: () -> Unit,
@@ -87,6 +115,7 @@ internal fun TerminalKeyboard(
     var caps by rememberSaveable { mutableStateOf(false) }
     var control by rememberSaveable { mutableStateOf(false) }
     var alt by rememberSaveable { mutableStateOf(false) }
+    val gap = metrics.gap
     val modifiers = (if (shift) 1 else 0) or (if (control) 2 else 0) or (if (alt) 4 else 0)
 
     fun dispatch(input: TerminalInput) {
@@ -104,18 +133,18 @@ internal fun TerminalKeyboard(
     Column(Modifier.fillMaxWidth().background(terminalBackground)) {
         KeyboardStrip {
             // Keep the keyboard switch and dismissal reachable even on the compact layout.
-            StripKey("IME", "Use system keyboard", onClick = onSystemKeyboard)
-            StripKey("↓", "Hide keyboard", onClick = onHide)
+            StripKey("IME", "Use system keyboard", metrics, onClick = onSystemKeyboard)
+            StripKey("↓", "Hide keyboard", metrics, onClick = onHide)
             accessories.forEach { key ->
                 when (key) {
-                    AccessoryKey.Control -> StripKey(key.label, key.title, active, selected = control) {
+                    AccessoryKey.Control -> StripKey(key.label, key.title, metrics, active, selected = control) {
                         control = !control
                     }
-                    AccessoryKey.Alt -> StripKey(key.label, key.title, active, selected = alt) { alt = !alt }
-                    else -> StripKey(key.label, key.title, enabled = active) { dispatch(key.input(modifiers)) }
+                    AccessoryKey.Alt -> StripKey(key.label, key.title, metrics, active, selected = alt) { alt = !alt }
+                    else -> StripKey(key.label, key.title, metrics, enabled = active) { dispatch(key.input(modifiers)) }
                 }
             }
-            StripKey("⋯", "Configure accessory keys", onClick = onConfigure)
+            StripKey("⋯", "Configure accessory keys", metrics, onClick = onConfigure)
         }
 
         val rows = when {
@@ -125,21 +154,21 @@ internal fun TerminalKeyboard(
         }
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 5.dp, vertical = 5.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(gap),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             rows.forEachIndexed { index, row ->
                 Row(
-                    Modifier.widthIn(max = 720.dp).fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    Modifier.widthIn(max = metrics.rowMaxWidth).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
                 ) {
                     if (index == 1) Box(Modifier.weight(0.5f))
                     if (index == 2) {
                         if (symbols) {
-                            KeyCap(if (moreSymbols) "1/2" else "2/2", "Switch symbol page", keyHeight,
+                            KeyCap(if (moreSymbols) "1/2" else "2/2", "Switch symbol page", metrics,
                                 active, weight = 1.25f) { moreSymbols = !moreSymbols }
                         } else {
-                            KeyCap("⇧", "Shift", keyHeight, active, weight = 1.25f,
+                            KeyCap("⇧", "Shift", metrics, active, weight = 1.25f,
                                 selected = shift || caps, onLongClick = { caps = !caps; shift = false }) {
                                 if (caps) caps = false else shift = !shift
                             }
@@ -148,26 +177,26 @@ internal fun TerminalKeyboard(
                     row.forEachIndexed { position, char ->
                         val label = if (!symbols && (shift || caps)) char.uppercase() else char.toString()
                         val alternate = if (!symbols) alternateRows[index][position].toString() else null
-                        KeyCap(label, "Type $label", keyHeight, active, alternate = alternate,
+                        KeyCap(label, "Type $label", metrics, active, alternate = alternate,
                             onLongClick = alternate?.let { symbol -> { write(symbol) } }) {
                             write(label)
                         }
                     }
                     if (index == 1) Box(Modifier.weight(0.5f))
                     if (index == 2) {
-                        KeyCap("⌫", "Backspace", keyHeight, active, weight = 1.25f) {
+                        KeyCap("⌫", "Backspace", metrics, active, weight = 1.25f) {
                             dispatch(TerminalInput.Key(KeyEvent.KEYCODE_DEL, modifiers))
                         }
                     }
                 }
             }
-            Row(Modifier.widthIn(max = 720.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.widthIn(max = metrics.rowMaxWidth).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
                 KeyCap(if (symbols) "ABC" else "?123", if (symbols) "Letters" else "Symbols",
-                    keyHeight, active, weight = 1.55f) { symbols = !symbols }
-                KeyCap(",", "Type ,", keyHeight, active) { write(",") }
-                KeyCap("", "Space", keyHeight, active, weight = 4.8f) { write(" ") }
-                KeyCap(".", "Type .", keyHeight, active) { write(".") }
-                KeyCap("↵", "Enter", keyHeight, active, weight = 1.65f, accent = true) {
+                    metrics, active, weight = 1.55f) { symbols = !symbols }
+                KeyCap(",", "Type ,", metrics, active) { write(",") }
+                KeyCap("", "Space", metrics, active, weight = 4.8f) { write(" ") }
+                KeyCap(".", "Type .", metrics, active) { write(".") }
+                KeyCap("↵", "Enter", metrics, active, weight = 1.65f, accent = true) {
                     dispatch(TerminalInput.Key(KeyEvent.KEYCODE_ENTER, modifiers))
                 }
             }
@@ -175,6 +204,7 @@ internal fun TerminalKeyboard(
     }
 }
 
+private val symbolKeys = setOf("↵", "⌫", "⇧")
 private val letterRows = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
 private val alternateRows = listOf("1234567890", "@#_&-+()/", "*\"':;!?")
 private val extraSymbolRows = listOf("~`|\\[]{}<>", "=$%^£€¥•§", "…×÷°©®±")
@@ -210,11 +240,13 @@ private fun KeyboardStrip(content: @Composable RowScope.() -> Unit) {
 private fun StripKey(
     label: String,
     description: String,
+    metrics: KeyboardMetrics,
     enabled: Boolean = true,
     selected: Boolean = false,
     onClick: () -> Unit,
 ) {
-    KeyFace(label, description, Modifier.widthIn(min = 40.dp).height(40.dp), enabled, selected,
+    KeyFace(label, description, metrics,
+        Modifier.widthIn(min = metrics.stripKeyWidth).height(metrics.stripKeyHeight), enabled, selected,
         onClick = onClick)
 }
 
@@ -222,7 +254,7 @@ private fun StripKey(
 private fun RowScope.KeyCap(
     label: String,
     description: String,
-    height: Dp,
+    metrics: KeyboardMetrics,
     enabled: Boolean,
     weight: Float = 1f,
     alternate: String? = null,
@@ -231,14 +263,15 @@ private fun RowScope.KeyCap(
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    KeyFace(label, description, Modifier.weight(weight).height(height), enabled, selected || accent,
-        alternate, onLongClick, onClick)
+    KeyFace(label, description, metrics, Modifier.weight(weight).height(metrics.keyHeight), enabled,
+        selected || accent, alternate, onLongClick, onClick)
 }
 
 @Composable
 private fun KeyFace(
     label: String,
     description: String,
+    metrics: KeyboardMetrics,
     modifier: Modifier,
     enabled: Boolean,
     emphasized: Boolean,
@@ -251,7 +284,7 @@ private fun KeyFace(
     val foreground = if (emphasized) colors.onPrimary else colors.onSecondaryContainer
     Box(
         modifier.alpha(if (enabled) 1f else 0.42f)
-            .clip(RoundedCornerShape(8.dp)).background(background)
+            .clip(RoundedCornerShape(if (metrics.large) 10.dp else 8.dp)).background(background)
             .combinedClickable(enabled = enabled, role = Role.Button, onLongClickLabel = alternate?.let { "Type $it" },
                 onLongClick = onLongClick, onClick = onClick)
             .semantics {
@@ -262,11 +295,17 @@ private fun KeyFace(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = foreground, fontSize = if (label.length > 2) 12.sp else 16.sp, maxLines = 1,
+        Text(label, Modifier.padding(horizontal = 6.dp), color = foreground,
+            fontSize = when {
+                label.length > 2 -> metrics.labelSize
+                label in symbolKeys -> metrics.letterSize * 1.35f
+                else -> metrics.letterSize
+            }, maxLines = 1,
             overflow = TextOverflow.Clip)
         if (alternate != null) {
-            Text(alternate, Modifier.align(Alignment.TopEnd).padding(end = 3.dp),
-                color = foreground.copy(alpha = 0.66f), fontSize = 9.sp, maxLines = 1)
+            Text(alternate, Modifier.align(Alignment.TopEnd).padding(end = if (metrics.large) 6.dp else 3.dp,
+                top = if (metrics.large) 3.dp else 0.dp),
+                color = foreground.copy(alpha = 0.66f), fontSize = if (metrics.large) 12.sp else 9.sp, maxLines = 1)
         }
     }
 }

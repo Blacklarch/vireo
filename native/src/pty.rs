@@ -17,6 +17,8 @@ impl Pty {
         // Prepare all memory before forking the Android runtime. The child only calls
         // async-signal-safe functions before exec, and the pipe reports exec errors.
         let home_env = [b"HOME=", home.to_bytes_with_nul()].concat();
+        // mksh reads $ENV instead of /system/etc/mkshrc; Vireo's rc sets a short prompt.
+        let rc_env = [b"ENV=", home.to_bytes(), b"/.config/vireo/shellrc\0"].concat();
         let args = [c"/system/bin/sh".as_ptr(), c"-i".as_ptr(), ptr::null()];
         let env = [
             c"PATH=/system/bin:/system/xbin".as_ptr(),
@@ -24,6 +26,7 @@ impl Pty {
             c"COLORTERM=truecolor".as_ptr(),
             c"PS1=vireo$ ".as_ptr(),
             home_env.as_ptr().cast(),
+            rc_env.as_ptr().cast(),
             ptr::null(),
         ];
         let mut pipe = [-1; 2];

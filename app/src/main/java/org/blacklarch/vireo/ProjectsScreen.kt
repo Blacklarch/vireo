@@ -36,6 +36,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -105,7 +106,8 @@ internal fun ProjectsScreen(
                 }
                 items(visible, key = { it.id }) { project ->
                     ProjectCard(
-                        project, workspace.displayFolder(project.folder), active == project.id,
+                        project, workspaceAccent(projects.indexOf(project)),
+                        workspace.displayFolder(project.folder), active == project.id,
                         onOpen = { open(project.id) }, onEdit = { editingId = project.id },
                     )
                 }
@@ -148,6 +150,7 @@ internal fun ProjectsScreen(
 @Composable
 private fun ProjectCard(
     project: SavedProject,
+    accent: Color,
     folder: String,
     selected: Boolean,
     onOpen: () -> Unit,
@@ -165,11 +168,11 @@ private fun ProjectCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.primary,
+                    shape = RoundedCornerShape(10.dp), color = accent.copy(alpha = 0.18f),
+                    contentColor = accent,
                 ) {
-                    Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-                        Glyph(R.drawable.ic_workspaces, null, 20)
+                    Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                        Glyph(R.drawable.ic_workspaces, null, 22)
                     }
                 }
                 Column(Modifier.weight(1f)) {
@@ -190,6 +193,14 @@ private fun ProjectCard(
         }
     }
 }
+
+// Each workspace keeps one accent so it is easy to spot in the list, matching the design.
+private val workspaceAccents = listOf(
+    Color(0xFFB89CFF), Color(0xFF7DDBA4), Color(0xFFF2B76B), Color(0xFF8CC8FF), Color(0xFFF59AC4),
+)
+
+// Accents follow the saved order, so neighbouring workspaces never share a colour.
+internal fun workspaceAccent(index: Int): Color = workspaceAccents[Math.floorMod(index, workspaceAccents.size)]
 
 @Composable
 private fun ProjectEditor(
