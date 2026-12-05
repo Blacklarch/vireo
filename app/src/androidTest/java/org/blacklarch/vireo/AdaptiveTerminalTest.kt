@@ -486,6 +486,99 @@ class AdaptiveTerminalTest {
     }
 
     @Test
+    fun sshConnectionsVerifyHostAndOpenLiveShellTabs() {
+        val arguments = InstrumentationRegistry.getArguments()
+        val port = arguments.getString("sshFixturePort")?.toIntOrNull()
+        val password = arguments.getString("sshFixturePassword")
+        assumeTrue("Run the loopback SSH fixture to enable this test", port != null && !password.isNullOrEmpty())
+        val context = instrumentation.targetContext
+        val preferences = context.getSharedPreferences("ssh_hosts", 0)
+        val initial = preferences.getString("profiles", null)
+        val store = SshStore(context)
+        val host = "10.0.2.2"
+        val profile = SshProfile("fixture-${SystemClock.uptimeMillis()}", "Vireo fixture", host,
+            checkNotNull(port), "vireo-fixture")
+        val mismatched = profile.copy(id = "${profile.id}-wrong", name = "Changed fixture", fingerprint = "SHA256:incorrect")
+        val resize = arguments.getString("verifyAdaptiveResize") == "true"
+        val originalSize = shell("wm size").lineSequence().firstOrNull { it.startsWith("Override size: ") }
+            ?.substringAfter(": ")
+        try {
+            store.write(store.read() + listOf(profile, mismatched))
+            launch()
+            waitForShell("Shell 1")
+            openSshProfile(profile.name, checkNotNull(password))
+            await("The first connection did not ask to verify the SSH host") { hasControl("Verify SSH host") }
+            assertFalse(onMain { pane(profile.name)?.active == true })
+            click("Trust and connect")
+            await({
+                val output = onMain { pane(profile.name)?.frame?.text()?.trim().orEmpty() }
+                "The SSH prompt did not appear. Screen: $output. Controls: ${visibleTexts()}"
+            }) {
+                onMain { pane(profile.name)?.let { it.active && it.frame?.text()?.trimEnd()?.endsWith('$') == true } == true }
+            }
+            enter(profile.name, "printf '\\n%s%s:%s\\n' SSH _LIVE \"\$TERM\"")
+            waitForText(profile.name, "SSH_LIVE:xterm-256color")
+
+            if (resize) {
+                val before = onMain { checkNotNull(pane(profile.name)?.frame).columns }
+                shell("wm size 820x1340")
+                await("The SSH terminal grid did not resize") {
+                    onMain { pane(profile.name)?.frame?.columns?.let { it != before } == true }
+                }
+            }
+            enter(profile.name, "stty size")
+            await("The remote PTY did not receive the viewport dimensions") {
+                onMain {
+                    val frame = pane(profile.name)?.frame ?: return@onMain false
+                    frame.cells.chunked(frame.columns).any { row ->
+                        row.joinToString("") { it.text.ifEmpty { " " } }.trim() == "${frame.rows} ${frame.columns}"
+                    }
+                }
+            }
+            assertTrue(store.read().first { it.id == profile.id }.fingerprint?.startsWith("SHA256:") == true)
+            assertFalse(preferences.getString("profiles", "").orEmpty().contains(password))
+
+            finish()
+            launch()
+            waitForShell("Shell 1")
+            openSshProfile(profile.name, password)
+            waitForShell(profile.name)
+            assertFalse(hasControl("Verify SSH host"))
+            enter(profile.name, "exit")
+            await("Closing the remote shell did not end the tab") { hasControl("Shell ended") }
+            openSshProfile(mismatched.name, password)
+            await("A changed key was accepted or not reported") {
+                hasControl("The SSH host key changed. Check the server fingerprint before reconnecting.")
+            }
+            assertFalse(onMain { pane(mismatched.name)?.active == true })
+        } finally {
+            finish()
+            if (resize) shell("wm size ${originalSize ?: "reset"}")
+            val restore = preferences.edit()
+            if (initial == null) restore.remove("profiles") else restore.putString("profiles", initial)
+            restore.commit()
+        }
+    }
+
+    private fun openSshProfile(name: String, password: String) {
+        if (hasControl("Open navigation")) click("Open navigation")
+        click("Connections")
+        await("Connections did not list the test host") { hasControl("Edit $name") }
+        click(name)
+        await("The SSH password prompt did not open") { hasControl("Connect to $name") }
+        tap("SSH password")
+        val replacement = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, password)
+        }
+        await("Could not fill the SSH password field") {
+            matchingNode(instrumentation.uiAutomation.rootInActiveWindow, "android.widget.EditText")
+                ?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, replacement) == true
+        }
+        hideFormKeyboard()
+        click("Connect")
+    }
+
+    @Test
     fun settingsResizeTheLiveShellAndPersistKeyboardChoices() {
         val preferences = instrumentation.targetContext.getSharedPreferences("keyboard", 0)
         val initial = preferences.all
@@ -593,7 +686,7 @@ class AdaptiveTerminalTest {
             launch()
             waitForShell("Shell 1")
             assertEquals(1, onMain { panes().size })
-            assertTrue(hasControl("Terminal"))
+            await("The wide terminal rail did not appear") { hasControl("Terminal") && hasControl("Connections") }
             val tabletPaneWidth = onMain { panes().single().width }
             click("Settings")
             await("The tablet rail did not open Settings") { hasControl("Search settings") }
@@ -828,6 +921,14 @@ class AdaptiveTerminalTest {
             if (node == null) return emptyList()
             return listOfNotNull(node.contentDescription?.toString()) +
                 (0 until node.childCount).flatMap { collect(node.getChild(it)) }
+        }
+        return collect(instrumentation.uiAutomation.rootInActiveWindow).take(48)
+    }
+
+    private fun visibleTexts(): List<String> {
+        fun collect(node: AccessibilityNodeInfo?): List<String> {
+            if (node == null) return emptyList()
+            return listOfNotNull(node.text?.toString()) + (0 until node.childCount).flatMap { collect(node.getChild(it)) }
         }
         return collect(instrumentation.uiAutomation.rootInActiveWindow).take(48)
     }

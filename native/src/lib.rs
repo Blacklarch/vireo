@@ -4,7 +4,10 @@ mod pty;
 use pty::Pty;
 use std::collections::VecDeque;
 use std::ffi::{CStr, c_char, c_int, c_void};
-use std::{io, ptr, slice};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::{ptr, slice};
 
 const PENDING_LIMIT: usize = 256 * 1024;
 
@@ -46,8 +49,43 @@ impl Output {
     }
 }
 
+enum Endpoint {
+    Local(Pty),
+    Socket(File),
+}
+
+impl Endpoint {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Local(pty) => pty.read(buffer),
+            Self::Socket(socket) => socket.read(buffer),
+        }
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Local(pty) => pty.write(bytes),
+            Self::Socket(socket) => {
+                let sent = unsafe {
+                    libc::send(
+                        socket.as_raw_fd(),
+                        bytes.as_ptr().cast(),
+                        bytes.len(),
+                        libc::MSG_NOSIGNAL,
+                    )
+                };
+                if sent < 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(sent as usize)
+                }
+            }
+        }
+    }
+}
+
 struct Session {
-    pty: Pty,
+    endpoint: Endpoint,
     vt: Vt,
 }
 
@@ -74,19 +112,10 @@ unsafe extern "C" fn vireo_start(
     cwd: *const c_char,
     handle: *mut *mut Session,
 ) -> c_int {
-    let output = Box::into_raw(Box::new(Output {
-        bytes: VecDeque::new(),
-        overflow: false,
-    }));
-    let terminal = unsafe { vireo_vt_new(cols, rows, output.cast()) };
-    if terminal.is_null() {
-        drop(unsafe { Box::from_raw(output) });
-        return -libc::ENOMEM;
-    }
-    let vt = Vt { terminal, output };
-    if !unsafe { vireo_vt_resize(vt.terminal, cols, rows, width.into(), height.into()) } {
-        return -libc::EIO;
-    }
+    let vt = match new_vt(cols, rows, width, height) {
+        Ok(vt) => vt,
+        Err(error) => return error,
+    };
     let pty = match Pty::spawn(
         dimensions(cols, rows, width, height),
         unsafe { CStr::from_ptr(home) },
@@ -95,7 +124,59 @@ unsafe extern "C" fn vireo_start(
         Ok(pty) => pty,
         Err(error) => return errno(error),
     };
-    unsafe { *handle = Box::into_raw(Box::new(Session { pty, vt })) };
+    unsafe {
+        *handle = Box::into_raw(Box::new(Session {
+            endpoint: Endpoint::Local(pty),
+            vt,
+        }))
+    };
+    0
+}
+
+fn new_vt(cols: u16, rows: u16, width: u16, height: u16) -> Result<Vt, c_int> {
+    let output = Box::into_raw(Box::new(Output {
+        bytes: VecDeque::new(),
+        overflow: false,
+    }));
+    let terminal = unsafe { vireo_vt_new(cols, rows, output.cast()) };
+    if terminal.is_null() {
+        drop(unsafe { Box::from_raw(output) });
+        return Err(-libc::ENOMEM);
+    }
+    let vt = Vt { terminal, output };
+    if !unsafe { vireo_vt_resize(vt.terminal, cols, rows, width.into(), height.into()) } {
+        return Err(-libc::EIO);
+    }
+    Ok(vt)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn vireo_start_socket(
+    cols: u16,
+    rows: u16,
+    width: u16,
+    height: u16,
+    fd: c_int,
+    handle: *mut *mut Session,
+) -> c_int {
+    let vt = match new_vt(cols, rows, width, height) {
+        Ok(vt) => vt,
+        Err(error) => return error,
+    };
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+    if copy < 0 {
+        return errno(io::Error::last_os_error());
+    }
+    let socket = unsafe { OwnedFd::from_raw_fd(copy) };
+    if unsafe { libc::fcntl(copy, libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+        return errno(io::Error::last_os_error());
+    }
+    unsafe {
+        *handle = Box::into_raw(Box::new(Session {
+            endpoint: Endpoint::Socket(File::from(socket)),
+            vt,
+        }))
+    };
     0
 }
 
@@ -125,8 +206,9 @@ unsafe extern "C" fn vireo_resize(
     width: u16,
     height: u16,
 ) -> c_int {
-    let fd = unsafe { &(*session).pty };
-    if let Err(error) = fd.resize(dimensions(cols, rows, width, height)) {
+    if let Endpoint::Local(pty) = unsafe { &(*session).endpoint }
+        && let Err(error) = pty.resize(dimensions(cols, rows, width, height))
+    {
         return errno(error);
     }
     if unsafe {
@@ -148,18 +230,18 @@ unsafe extern "C" fn vireo_resize(
 unsafe extern "C" fn vireo_pump(session: *mut Session) -> c_int {
     // Keep borrows of Output out of the VT calls, which can enqueue replies.
     let output = unsafe { &mut *(*session).vt.output };
-    let pty = unsafe { &mut *ptr::addr_of_mut!((*session).pty) };
+    let endpoint = unsafe { &mut *ptr::addr_of_mut!((*session).endpoint) };
     if output.overflow {
         return -libc::ENOBUFS;
     }
     let pending = output.bytes.make_contiguous();
     if !pending.is_empty() {
-        match pty.write(pending) {
+        match endpoint.write(pending) {
             Ok(count) => {
                 output.bytes.drain(..count);
             }
             Err(error) if retryable(&error) => {}
-            Err(error) if error.raw_os_error() == Some(libc::EIO) => {}
+            Err(error) if matches!(error.raw_os_error(), Some(libc::EIO | libc::EPIPE)) => {}
             Err(error) => return errno(error),
         }
     }
@@ -167,7 +249,7 @@ unsafe extern "C" fn vireo_pump(session: *mut Session) -> c_int {
     let mut bytes = [0; 8192];
     let mut changed = false;
     for _ in 0..4 {
-        match pty.read(&mut bytes) {
+        match endpoint.read(&mut bytes) {
             Ok(0) => return if changed { 3 } else { 2 },
             Ok(count) => {
                 unsafe { vireo_vt_feed((*session).vt.terminal, bytes.as_ptr(), count) };

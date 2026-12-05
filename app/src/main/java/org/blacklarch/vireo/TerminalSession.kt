@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.blacklarch.vireo
 
+import android.os.ParcelFileDescriptor
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +21,7 @@ internal object NativeTerminal {
     init { System.loadLibrary("vireo") }
 
     external fun open(columns: Int, rows: Int, width: Int, height: Int, home: ByteArray, cwd: ByteArray): Long
+    external fun openSocket(columns: Int, rows: Int, width: Int, height: Int, fd: Int): Long
     external fun write(handle: Long, bytes: ByteArray)
     external fun paste(handle: Long, bytes: ByteArray, confirmed: Boolean): Int
     external fun key(handle: Long, code: Int, modifiers: Int)
@@ -45,6 +47,7 @@ internal data class SessionState(
     val status: SessionStatus = SessionStatus.Starting,
     val frame: TerminalFrame? = null,
     val error: String? = null,
+    val hostKey: String? = null,
 )
 
 internal class TerminalSession(
@@ -52,6 +55,7 @@ internal class TerminalSession(
     private val home: ByteArray,
     var startingDirectory: ByteArray?,
     private val scope: CoroutineScope,
+    val ssh: SshRequest? = null,
 ) {
     private val geometry = MutableStateFlow<Grid?>(null)
     private val stateFlow = MutableStateFlow(SessionState())
@@ -91,8 +95,20 @@ internal class TerminalSession(
 
     fun close() {
         closed = true
+        ssh?.clearPassword()
         worker?.cancel()
         input.cancel()
+    }
+
+    fun trustHostKey(fingerprint: String) {
+        if (stateFlow.value.hostKey != fingerprint) return
+        ssh?.trust(fingerprint)
+        restart()
+    }
+
+    fun cancelHostVerification() {
+        ssh?.clearPassword()
+        stateFlow.value = stateFlow.value.copy(hostKey = null, error = "SSH host verification was canceled.")
     }
 
     fun restart() {
@@ -110,10 +126,22 @@ internal class TerminalSession(
             var handle = 0L
             var frame: TerminalFrame? = null
             var error: String? = null
+            var hostKey: String? = null
+            var remote: SshShell? = null
             try {
-                val start = directory ?: throw IOException("The starting folder is outside the workspace or unavailable.")
                 var grid = geometry.filterNotNull().first()
-                handle = NativeTerminal.open(grid.columns, grid.rows, grid.width, grid.height, home, start)
+                if (ssh == null) {
+                    val start = directory ?: throw IOException("The starting folder is outside the workspace or unavailable.")
+                    handle = NativeTerminal.open(grid.columns, grid.rows, grid.width, grid.height, home, start)
+                } else {
+                    val pair = ParcelFileDescriptor.createSocketPair()
+                    pair[1].use { peer ->
+                        pair[0].use { endpoint ->
+                            handle = NativeTerminal.openSocket(grid.columns, grid.rows, grid.width, grid.height, endpoint.fd)
+                        }
+                        remote = ssh.open(grid, peer)
+                    }
+                }
                 frame = TerminalFrame.decode(NativeTerminal.snapshot(handle))
                 stateFlow.value = SessionState(SessionStatus.Active, frame)
                 var delayMs = 16L
@@ -130,6 +158,7 @@ internal class TerminalSession(
                     if (resized) {
                         grid = newGrid
                         NativeTerminal.resize(handle, grid.columns, grid.rows, grid.width, grid.height)
+                        remote?.resize(grid)
                     }
                     val result = NativeTerminal.pump(handle)
                     val changed = resized || first != null || result and 1 != 0
@@ -138,17 +167,22 @@ internal class TerminalSession(
                     if (changed) stateFlow.value = SessionState(SessionStatus.Active, frame)
                     delayMs = if (changed) 16 else 40
                 }
+            } catch (failure: UnverifiedHost) {
+                hostKey = failure.fingerprint
+                error = failure.message
             } catch (failure: IOException) {
                 error = failure.message ?: "Terminal I/O failed"
             } catch (failure: LinkageError) {
                 error = failure.message ?: "Could not load the native terminal"
             } finally {
                 if (handle != 0L) NativeTerminal.close(handle)
+                remote?.close()
+                if (hostKey == null || !isActive) ssh?.clearPassword()
             }
             if (isActive) {
                 // Publish the restart action only after the previous child has been reaped.
                 val status = if (error == null) SessionStatus.Ended else SessionStatus.Error
-                stateFlow.value = SessionState(status, frame, error)
+                stateFlow.value = SessionState(status, frame, error, hostKey)
             }
         }
     }

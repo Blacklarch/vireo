@@ -35,6 +35,9 @@ internal data class WorkspaceState(
 }
 
 internal class TerminalWorkspace(application: Application) : AndroidViewModel(application) {
+    private val sshStore = SshStore(application)
+    private val sshProfilesFlow = MutableStateFlow(sshStore.read())
+    val sshProfiles = sshProfilesFlow.asStateFlow()
     private val home = directoryBytes(application.filesDir.absolutePath)
     private val homeFolder = application.filesDir.canonicalFile
     private val store = ProjectStore(application)
@@ -81,7 +84,9 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
                 if (it.id == projectId) it.copy(name = name, folder = folder) else it
             })
             val state = if (projectId == activeProjectFlow.value) workspace.value else runningProjects[projectId]
-            state?.tabs?.forEach { it.session.startingDirectory = tabDirectory(File(folder), it.folder) }
+            state?.tabs?.filter { it.session.ssh == null }?.forEach {
+                it.session.startingDirectory = tabDirectory(File(folder), it.folder)
+            }
         }
         return null
     }
@@ -126,13 +131,23 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
     fun saveActiveLayout() {
         val id = activeProjectFlow.value ?: return
         val current = workspace.value
+        val tabs = current.tabs.filter { it.session.ssh == null }
+        val previous = projectsFlow.value.firstOrNull { it.id == id }?.layout ?: return
+        fun localPosition(tabId: Int?, previousPosition: Int): Int {
+            if (current.session(tabId)?.ssh == null) return tabs.indexOfFirst { it.id == tabId }
+            val previousTitle = previous.titles.getOrNull(previousPosition) ?: return -1
+            return tabs.indexOfFirst { it.title == previousTitle && it.folder == previous.folders.getOrNull(previousPosition) }
+        }
+        val primary = localPosition(current.primary, previous.primary)
+        val secondary = localPosition(current.secondary, previous.secondary).takeUnless { it == primary } ?: -1
+        val focused = localPosition(current.focused, previous.focused)
         val layout = SavedLayout(
-            current.tabs.map { it.title },
-            current.tabs.indexOfFirst { it.id == current.primary },
-            current.tabs.indexOfFirst { it.id == current.secondary },
-            current.tabs.indexOfFirst { it.id == current.focused },
+            tabs.map { it.title },
+            primary.takeIf { it >= 0 } ?: secondary.takeIf { it >= 0 } ?: 0,
+            secondary.takeIf { primary >= 0 } ?: -1,
+            focused,
             current.splitAxis, current.sideBySideFraction, current.stackedFraction, current.maximized,
-            current.tabs.map { it.folder },
+            tabs.map { it.folder },
         )
         updateProjects(projectsFlow.value.map { if (it.id == id) it.copy(layout = layout) else it })
     }
@@ -160,6 +175,40 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
 
     fun newSession() {
         appendTab(newTab())
+    }
+
+    fun saveSshHost(id: String?, name: String, host: String, port: String, user: String): String? {
+        val current = sshProfilesFlow.value
+        val previous = current.firstOrNull { it.id == id }
+        val profile = sshStore.profile(previous, name, host, port, user).getOrElse {
+            return it.message ?: "Could not save this host."
+        }
+        updateSshHosts(if (previous == null) current + profile else current.map { if (it.id == id) profile else it })
+        return null
+    }
+
+    fun forgetSshHostKey(id: String) = updateSshHosts(sshProfilesFlow.value.map {
+        if (it.id == id) it.copy(fingerprint = null) else it
+    })
+
+    private fun updateSshHosts(next: List<SshProfile>) {
+        sshStore.write(next)
+        sshProfilesFlow.value = next
+    }
+
+    fun connectSsh(id: String, password: String) {
+        val profile = sshProfilesFlow.value.firstOrNull { it.id == id } ?: return
+        val request = SshRequest(profile, password.encodeToByteArray())
+        appendTab(ShellTab(TerminalSession(nextId++, home, null, viewModelScope, request), profile.name))
+    }
+
+    fun trustSshHost(session: TerminalSession, fingerprint: String): Boolean {
+        val original = session.ssh?.profile ?: return false
+        val current = sshProfilesFlow.value.firstOrNull { it.id == original.id } ?: return false
+        if (!current.sameHost(original) || current.fingerprint?.let { it != fingerprint } == true) return false
+        updateSshHosts(sshProfilesFlow.value.map { if (it.id == current.id) it.copy(fingerprint = fingerprint) else it })
+        session.trustHostKey(fingerprint)
+        return true
     }
 
     suspend fun openFolderSession(root: File, folder: String): String? {
@@ -288,6 +337,11 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
     fun send(id: Int, input: TerminalInput) {
         val current = workspace.value
         if (current.focused == id) current.session(id)?.send(input)
+    }
+
+    override fun onCleared() {
+        (runningProjects.values + workspace.value).flatMap { it.tabs }.forEach { it.session.close() }
+        super.onCleared()
     }
 }
 

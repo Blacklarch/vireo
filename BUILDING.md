@@ -76,6 +76,26 @@ Open a workspace, then choose **Files** from the phone menu or the tablet and fo
 
 Tap **Open terminal here** to start a new tab in the displayed directory, or choose it from a folder’s row menu to open that directory directly. The project remembers the starting directory of each such tab when restoring its layout. Within the scratch terminal, Files starts in Vireo’s private home. Browsing stays inside the workspace and follows Android’s normal filesystem permissions.
 
+## SSH connections
+
+Open **Connections** in the phone menu or the wide-window rail and save a hostname, port, username and display name. Tap a profile to enter its SSH password and open a remote shell tab. Vireo asks you to verify the server’s SHA-256 fingerprint on the first connection. A changed key blocks the connection. After verifying a planned key rotation, use **Forget saved host key** in the profile editor to start verification again.
+
+Profiles and trusted host keys are stored locally. Passwords are requested for each connection and held in memory for the connection attempt. This build supports password authentication and interactive SSH terminal sessions. Saved workspace layouts restore local tabs. Use Connections to open a fresh SSH tab after a restart.
+
+For the opt-in SSH instrumentation test, start the loopback fixture on the emulator host using Python with Paramiko installed.
+
+```sh
+python3 tools/ssh_fixture.py --port 22220 --password VireoFixture32
+```
+
+In a second terminal, run on an Android emulator with the host fixture available at `10.0.2.2`.
+
+```sh
+./gradlew :app:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.sshFixturePort=22220 \
+  -Pandroid.testInstrumentationRunnerArguments.sshFixturePassword=VireoFixture32
+```
+
 ## Licensing
 
-Original Vireo code is GPL-3.0-only. The APK includes the project license and upstream native license notices in its assets. libghostty-vt is MIT-licensed and retains its upstream copyright and license.
+Original Vireo code is GPL-3.0-only. The APK includes the project license and upstream native license notices in its assets. libghostty-vt is MIT-licensed and retains its upstream copyright and license. Vireo uses [JSch 2.28.4](https://github.com/mwiede/jsch/releases/tag/jsch-2.28.4) for SSH and includes its upstream BSD and ISC notices.

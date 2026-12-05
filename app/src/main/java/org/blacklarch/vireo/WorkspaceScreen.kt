@@ -51,7 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.window.layout.FoldingFeature
 
-private enum class LibraryPage { Workspaces, Files }
+private enum class LibraryPage { Workspaces, Files, Connections }
 
 @Composable
 internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?) {
@@ -127,7 +127,9 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
 
     BackHandler(enabled = customKeyboardVisible) { keyboardOpen = false }
     BackHandler(enabled = settingsPage != null) { goBackFromSettings() }
-    BackHandler(enabled = libraryPage == LibraryPage.Workspaces) { libraryPage = null }
+    BackHandler(enabled = libraryPage == LibraryPage.Workspaces || libraryPage == LibraryPage.Connections) {
+        libraryPage = null
+    }
 
     CompositionLocalProvider(
         LocalLayoutDirection provides LayoutDirection.Ltr,
@@ -178,6 +180,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                     TerminalPane(
                         tab.session, tab.title, state.focused == id, layout.wide, fontSize, modifier, workspace,
                         onKeyboard = { showKeyboard(id, keyboardKind) },
+                        onConnections = { openLibrary(LibraryPage.Connections) },
                         onAttach = { views[id] = it },
                         onDetach = { if (views[id] === it) views.remove(id) },
                     )
@@ -195,6 +198,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                         settingsSelected = settingsPage != null,
                         workspacesSelected = libraryPage == LibraryPage.Workspaces,
                         filesSelected = libraryPage == LibraryPage.Files,
+                        connectionsSelected = libraryPage == LibraryPage.Connections,
                         onTerminal = {
                             settingsPage = null
                             libraryPage = null
@@ -204,6 +208,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                         onSessions = { libraryPage = null; showSessions = true },
                         onWorkspaces = { openLibrary(LibraryPage.Workspaces) },
                         onFiles = { openLibrary(LibraryPage.Files) },
+                        onConnections = { openLibrary(LibraryPage.Connections) },
                         onSettings = { openSettings(SettingsPage.Main) },
                     )
                 }
@@ -215,6 +220,8 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                 } else if (libraryPage == LibraryPage.Files) {
                     FilesScreen(workspace, root = workspace.filesRoot(), rootLabel = projectName ?: "Vireo home",
                         onExit = { libraryPage = null }, modifier = Modifier.weight(1f).then(chrome))
+                } else if (libraryPage == LibraryPage.Connections) {
+                    ConnectionsScreen(workspace, onExit = { libraryPage = null }, modifier = Modifier.weight(1f).then(chrome))
                 } else if (page != null) {
                     SettingsScreen(page, workspace, { settingsPage = it }, ::goBackFromSettings,
                         Modifier.weight(1f).then(chrome))
@@ -232,6 +239,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                                 onSessions = { showSessions = true },
                                 onWorkspaces = { openLibrary(LibraryPage.Workspaces) },
                                 onFiles = { openLibrary(LibraryPage.Files) },
+                                onConnections = { openLibrary(LibraryPage.Connections) },
                                 onKeyboard = { state.focused?.let { showKeyboard(it, keyboardKind) } },
                                 onChooseKeyboard = ::chooseKeyboard,
                                 onPaste = { focusedId?.let { views[it]?.pasteFromClipboard() } },
@@ -299,6 +307,7 @@ private fun TerminalPane(
     modifier: Modifier,
     workspace: TerminalWorkspace,
     onKeyboard: () -> Unit,
+    onConnections: () -> Unit,
     onAttach: (TerminalView) -> Unit,
     onDetach: (TerminalView) -> Unit,
 ) {
@@ -332,6 +341,30 @@ private fun TerminalPane(
                 }) { Text("Paste") }
             },
             dismissButton = { TextButton(onClick = session::dismissPaste) { Text("Cancel") } },
+        )
+    }
+
+    val hostKey = state.hostKey
+    val remote = session.ssh?.profile
+    if (focused && hostKey != null && remote != null) {
+        AlertDialog(
+            onDismissRequest = session::cancelHostVerification,
+            title = { Text("Verify SSH host") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(remote.address)
+                    Text(hostKey, style = MaterialTheme.typography.bodySmall)
+                    Text("Compare this fingerprint with your server before you connect.")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (!workspace.trustSshHost(session, hostKey)) session.cancelHostVerification()
+                }) { Text("Trust and connect") }
+            },
+            dismissButton = {
+                TextButton(onClick = session::cancelHostVerification) { Text("Cancel") }
+            },
         )
     }
 
@@ -374,10 +407,14 @@ private fun TerminalPane(
                     state.error ?: "Shell ended",
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                FilledTonalButton(onClick = { workspace.select(session.id); session.restart() }) {
-                    Text("Restart")
+                if (remote != null) {
+                    FilledTonalButton(onClick = onConnections) { Text("Connections") }
+                } else {
+                    FilledTonalButton(onClick = { workspace.select(session.id); session.restart() }) { Text("Restart") }
                 }
             }
+        } else if (remote != null && state.status == SessionStatus.Starting) {
+            Text("Connecting to ${remote.name}…", Modifier.align(Alignment.Center).padding(16.dp))
         } else if (inputWarning) {
             Text(
                 "Input is too large or the terminal is busy.",

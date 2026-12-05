@@ -3,11 +3,12 @@ package org.blacklarch.vireo
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -59,6 +60,7 @@ internal fun WorkspaceToolbar(
     onSessions: () -> Unit,
     onWorkspaces: () -> Unit,
     onFiles: () -> Unit,
+    onConnections: () -> Unit,
     onKeyboard: () -> Unit,
     onChooseKeyboard: (KeyboardKind) -> Unit,
     onPaste: () -> Unit,
@@ -104,6 +106,10 @@ internal fun WorkspaceToolbar(
                     DropdownMenuItem(text = { Text("Files") }, onClick = {
                         navigationOpen = false
                         onFiles()
+                    })
+                    DropdownMenuItem(text = { Text("Connections") }, onClick = {
+                        navigationOpen = false
+                        onConnections()
                     })
                     DropdownMenuItem(text = { Text("Sessions") }, onClick = {
                         navigationOpen = false
@@ -247,37 +253,41 @@ internal fun WorkspaceRail(
     settingsSelected: Boolean,
     workspacesSelected: Boolean,
     filesSelected: Boolean,
+    connectionsSelected: Boolean,
     onTerminal: () -> Unit,
     onSessions: () -> Unit,
     onWorkspaces: () -> Unit,
     onFiles: () -> Unit,
+    onConnections: () -> Unit,
     onSettings: () -> Unit,
 ) {
     Column(
         modifier.background(MaterialTheme.colorScheme.surface).padding(horizontal = 8.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (onToggle != null) {
-                ToolbarIcon(
-                    R.drawable.ic_menu, if (expanded) "Collapse sidebar" else "Expand sidebar",
-                    onClick = onToggle,
-                )
-            } else {
-                Icon(
-                    painterResource(R.drawable.vireo_mark), "Vireo",
-                    Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary,
-                )
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (onToggle != null) {
+                    ToolbarIcon(
+                        R.drawable.ic_menu, if (expanded) "Collapse sidebar" else "Expand sidebar",
+                        onClick = onToggle,
+                    )
+                } else {
+                    Icon(
+                        painterResource(R.drawable.vireo_mark), "Vireo",
+                        Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (expanded) Text("Vireo", color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleMedium)
             }
-            if (expanded) Text("Vireo", color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.titleMedium)
+            RailItem(R.drawable.ic_terminal, "Terminal", expanded,
+                selected = !settingsSelected && !workspacesSelected && !filesSelected && !connectionsSelected, onTerminal)
+            RailItem(R.drawable.ic_workspaces, "Workspaces", expanded, selected = workspacesSelected, onWorkspaces)
+            RailItem(R.drawable.ic_folder, "Files", expanded, selected = filesSelected, onFiles)
+            RailItem(R.drawable.ic_connection, "Connections", expanded, selected = connectionsSelected, onConnections)
+            RailItem(R.drawable.ic_sessions, "Sessions", expanded, selected = false, onSessions)
         }
-        RailItem(R.drawable.ic_terminal, "Terminal", expanded,
-            selected = !settingsSelected && !workspacesSelected && !filesSelected, onTerminal)
-        RailItem(R.drawable.ic_workspaces, "Workspaces", expanded, selected = workspacesSelected, onWorkspaces)
-        RailItem(R.drawable.ic_folder, "Files", expanded, selected = filesSelected, onFiles)
-        RailItem(R.drawable.ic_sessions, "Sessions", expanded, selected = false, onSessions)
-        Spacer(Modifier.weight(1f))
         RailItem(R.drawable.ic_settings, "Settings", expanded, selected = settingsSelected, onSettings)
     }
 }

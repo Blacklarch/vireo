@@ -43,6 +43,15 @@ JNIEXPORT void JNICALL JNI_METHOD(write)(JNIEnv *env, jobject self, jlong handle
     (*env)->ReleaseByteArrayElements(env, data, bytes, JNI_ABORT);
 }
 
+JNIEXPORT jlong JNICALL JNI_METHOD(openSocket)(JNIEnv *env, jobject self, jint cols, jint rows,
+                                               jint width, jint height, jint fd) {
+    (void)self;
+    Session *session = NULL;
+    int result = vireo_start_socket(cols, rows, width, height, fd, &session);
+    if (result < 0) fail(env, "Could not initialize SSH terminal", -result);
+    return (jlong)(intptr_t)session;
+}
+
 JNIEXPORT void JNICALL JNI_METHOD(key)(JNIEnv *env, jobject self, jlong handle, jint key,
                                          jint modifiers) {
     (void)self;
