@@ -104,6 +104,24 @@ JNIEXPORT jintArray JNICALL JNI_METHOD(snapshot)(JNIEnv *env, jobject self, jlon
     return array;
 }
 
+JNIEXPORT void JNICALL JNI_METHOD(theme)(JNIEnv *env, jobject self, jlong handle, jintArray colors,
+                                           jint cursor_style, jboolean apply_cursor) {
+    (void)self;
+    jsize length = (*env)->GetArrayLength(env, colors);
+    jint *values = (*env)->GetIntArrayElements(env, colors, NULL);
+    if (!values) return;
+    bool ok = vireo_vt_theme(vireo_terminal(SESSION(handle)), (const int32_t *)values, (size_t)length,
+                             cursor_style, apply_cursor == JNI_TRUE);
+    (*env)->ReleaseIntArrayElements(env, colors, values, JNI_ABORT);
+    if (!ok) fail(env, "Could not apply the terminal colors", EINVAL);
+}
+
+JNIEXPORT jint JNICALL JNI_METHOD(pid)(JNIEnv *env, jobject self, jlong handle) {
+    (void)env;
+    (void)self;
+    return vireo_pid(SESSION(handle));
+}
+
 JNIEXPORT void JNICALL JNI_METHOD(close)(JNIEnv *env, jobject self, jlong handle) {
     (void)env;
     (void)self;

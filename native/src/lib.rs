@@ -275,6 +275,15 @@ unsafe extern "C" fn vireo_terminal(session: *const Session) -> *mut c_void {
     unsafe { (*session).vt.terminal }
 }
 
+/// The local shell's process ID, or 0 for SSH sessions.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn vireo_pid(session: *const Session) -> c_int {
+    match unsafe { &(*session).endpoint } {
+        Endpoint::Local(pty) => pty.pid(),
+        Endpoint::Socket(_) => 0,
+    }
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn vireo_close(session: *mut Session) {
     drop(unsafe { Box::from_raw(session) });

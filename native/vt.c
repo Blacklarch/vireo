@@ -62,6 +62,34 @@ Vt *vireo_vt_new(uint16_t cols, uint16_t rows, void *output) {
     return vt;
 }
 
+static GhosttyColorRgb rgb(int32_t color) {
+    return (GhosttyColorRgb){ (uint8_t)(color >> 16), (uint8_t)(color >> 8), (uint8_t)color };
+}
+
+bool vireo_vt_theme(Vt *vt, const int32_t *colors, size_t length, int cursor_style, bool apply_cursor) {
+    // colors holds foreground, background, cursor, then the 16 ANSI colors. The 256-color cube
+    // and grayscale ramp keep libghostty's defaults.
+    if (length < 19) return false;
+    GhosttyColorRgb palette[256];
+    if (!OK(ghostty_terminal_get(vt->terminal, GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT, palette))) {
+        return false;
+    }
+    for (size_t i = 0; i < 16; i++) palette[i] = rgb(colors[3 + i]);
+    const GhosttyColorRgb foreground = rgb(colors[0]);
+    const GhosttyColorRgb background = rgb(colors[1]);
+    const GhosttyColorRgb cursor = rgb(colors[2]);
+    const GhosttyCursorStyle style = (GhosttyCursorStyle)cursor_style;
+    if (!OK(OPT(COLOR_FOREGROUND, &foreground)) || !OK(OPT(COLOR_BACKGROUND, &background)) ||
+        !OK(OPT(COLOR_CURSOR, &cursor)) || !OK(OPT(COLOR_PALETTE, palette)) ||
+        !OK(OPT(DEFAULT_CURSOR_STYLE, &style))) {
+        return false;
+    }
+    // DECSCUSR 0 applies the new default shape; only sent when the preference changes so an
+    // application's own cursor request is kept otherwise.
+    if (apply_cursor) ghostty_terminal_vt_write(vt->terminal, (const uint8_t *)"\033[0 q", 5);
+    return true;
+}
+
 void vireo_vt_feed(Vt *vt, const uint8_t *bytes, size_t length) {
     ghostty_terminal_vt_write(vt->terminal, bytes, length);
 }

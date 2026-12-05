@@ -9,6 +9,10 @@ pub(super) struct Pty {
 }
 
 impl Pty {
+    pub fn pid(&self) -> libc::pid_t {
+        self.child
+    }
+
     pub fn spawn(
         size: libc::winsize,
         home: &std::ffi::CStr,
