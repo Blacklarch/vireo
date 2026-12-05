@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.blacklarch.vireo
 
+import android.content.ClipboardManager
 import android.content.Context
+import android.os.Bundle
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -14,10 +16,12 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlin.math.ceil
@@ -39,6 +43,7 @@ internal class TerminalView(context: Context) : View(context) {
             if (field == value) return
             field = value
             if (!value) {
+                clearTextSelection()
                 deadKey = 0
                 inputConnectionGeneration++
             }
@@ -48,6 +53,7 @@ internal class TerminalView(context: Context) : View(context) {
         set(value) {
             if (field === value) return
             field = value
+            if (value == null) clearTextSelection()
             invalidate()
         }
 
@@ -63,6 +69,7 @@ internal class TerminalView(context: Context) : View(context) {
     private var inputConnectionGeneration = 0
     private var deadKey = 0
     private var scrollDistance = 0f
+    private val selectionOverlay = TerminalSelectionOverlay(this)
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent): Boolean {
             scrollDistance = 0f
@@ -71,12 +78,21 @@ internal class TerminalView(context: Context) : View(context) {
             return true
         }
 
-        override fun onSingleTapUp(event: MotionEvent): Boolean = performClick()
+        override fun onSingleTapUp(event: MotionEvent): Boolean =
+            clearTextSelection() || performClick()
+
+        override fun onLongPress(event: MotionEvent) {
+            val current = selectionOverlay.selection?.frame ?: frame
+            if (selectedPane && current != null) {
+                selectionOverlay.begin(current, event.x, event.y, cellWidth, cellHeight)
+            }
+        }
 
         override fun onScroll(
             first: MotionEvent?, current: MotionEvent, dx: Float, dy: Float,
         ): Boolean {
             if (!active) return false
+            clearTextSelection()
             scrollDistance += dy
             val rows = (scrollDistance / cellHeight).toInt()
             if (rows != 0) {
@@ -97,6 +113,7 @@ internal class TerminalView(context: Context) : View(context) {
     fun setTerminalFontSize(size: Int) {
         val pixels = scaledFontSize(size)
         if (pixels == paint.textSize) return
+        clearTextSelection()
         paint.typeface = normal
         paint.isFakeBoldText = false
         paint.isStrikeThruText = false
@@ -112,7 +129,15 @@ internal class TerminalView(context: Context) : View(context) {
     private fun scaledFontSize(size: Int) =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size.toFloat(), resources.displayMetrics)
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = reportGrid(w, h)
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        clearTextSelection()
+        reportGrid(w, h)
+    }
+
+    override fun onDetachedFromWindow() {
+        clearTextSelection()
+        super.onDetachedFromWindow()
+    }
 
     private fun reportGrid(w: Int, h: Int) {
         if (w <= 0 || h <= 0) return
@@ -122,7 +147,8 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        val frame = frame ?: return
+        val selection = selectionOverlay.selection
+        val frame = selection?.frame ?: frame ?: return
         canvas.save()
         canvas.clipRect(0, 0, width, height)
         paint.color = frame.background
@@ -139,7 +165,7 @@ internal class TerminalView(context: Context) : View(context) {
         }
 
         val cursorCell = frame.cells.getOrNull(frame.cursor)
-        val drawCursor = active && selectedPane && cursorCell != null
+        val drawCursor = active && selectedPane && cursorCell != null && selection == null
         val cursorX = (frame.cursor % frame.columns * cellWidth).toFloat()
         val cursorY = (frame.cursor / frame.columns * cellHeight).toFloat()
         val cursorWidth = cellWidth * frame.cursorSpan
@@ -148,7 +174,9 @@ internal class TerminalView(context: Context) : View(context) {
             canvas.drawRect(cursorX, cursorY, cursorX + cursorWidth, cursorY + cellHeight, paint)
         }
 
+        selectionOverlay.drawHighlight(canvas)
         frame.cells.forEachIndexed { index, cell ->
+            if (cell.span <= 0) return@forEachIndexed
             if (cell.flags and 32 != 0) return@forEachIndexed // Conceal.
             if (cell.text.isEmpty() && cell.flags and 0x7c0 == 0) return@forEachIndexed
             val x = (index % frame.columns * cellWidth).toFloat()
@@ -191,9 +219,39 @@ internal class TerminalView(context: Context) : View(context) {
             }
         }
         canvas.restore()
+        selectionOverlay.drawHandles(canvas)
     }
 
-    override fun onTouchEvent(event: MotionEvent): Boolean = gestures.onTouchEvent(event)
+    override fun onTouchEvent(event: MotionEvent): Boolean =
+        selectionOverlay.handleTouch(event) || gestures.onTouchEvent(event)
+
+    fun clearTextSelection(): Boolean = selectionOverlay.clear()
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        if (selectionOverlay.selection != null) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_COPY)
+        if (active && selectedPane) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_PASTE)
+    }
+
+    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean = when (action) {
+        AccessibilityNodeInfo.ACTION_COPY -> selectionOverlay.copy()
+        AccessibilityNodeInfo.ACTION_PASTE -> pasteFromClipboard()
+        else -> super.performAccessibilityAction(action, arguments)
+    }
+
+    fun pasteFromClipboard(): Boolean {
+        if (!active || !selectedPane) return false
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        val clip = clipboard.primaryClip
+        val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+        if (text.isNullOrEmpty()) {
+            Toast.makeText(context, "Clipboard has no text", Toast.LENGTH_SHORT).show()
+        } else {
+            clearTextSelection()
+            onInput(TerminalInput.Paste(text))
+        }
+        return true
+    }
 
     override fun performClick(): Boolean {
         super.performClick()
@@ -226,14 +284,42 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     private fun sendText(text: String) {
-        if (active && text.isNotEmpty()) onInput(TerminalInput.Text(text.replace("\r\n", "\r").replace('\n', '\r')))
+        if (active && text.isNotEmpty()) {
+            clearTextSelection()
+            onInput(TerminalInput.Text(text.replace("\r\n", "\r").replace('\n', '\r')))
+        }
     }
 
     private fun sendKey(code: Int, modifiers: Int = 0) {
-        if (active) onInput(TerminalInput.Key(code, modifiers))
+        if (active) {
+            clearTextSelection()
+            onInput(TerminalInput.Key(code, modifiers))
+        }
     }
 
+    private fun clipboardShortcut(keyCode: Int, event: KeyEvent): Boolean {
+        if (!selectedPane || event.isAltPressed || event.isMetaPressed) return false
+        val copy = event.isCtrlPressed && (
+            event.isShiftPressed && keyCode == KeyEvent.KEYCODE_C ||
+                !event.isShiftPressed && keyCode == KeyEvent.KEYCODE_INSERT
+            )
+        val paste = event.isShiftPressed && (
+            event.isCtrlPressed && keyCode == KeyEvent.KEYCODE_V ||
+                !event.isCtrlPressed && keyCode == KeyEvent.KEYCODE_INSERT
+            )
+        if (!copy && !paste) return false
+        if (event.repeatCount == 0) {
+            if (copy) selectionOverlay.copy() else pasteFromClipboard()
+        }
+        return true
+    }
+
+    override fun onKeyShortcut(keyCode: Int, event: KeyEvent): Boolean =
+        clipboardShortcut(keyCode, event) || super.onKeyShortcut(keyCode, event)
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (clipboardShortcut(keyCode, event)) return true
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE && clearTextSelection()) return true
         if (!active) return super.onKeyDown(keyCode, event)
         if (keyCode in specialKeys || keyCode in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12) {
             val modifiers = (if (event.isShiftPressed) 1 else 0) or
@@ -275,6 +361,15 @@ internal class TerminalView(context: Context) : View(context) {
             Selection.setSelection(it, 0)
         }
         override fun getEditable(): Editable = composingBuffer
+
+        override fun performContextMenuAction(id: Int): Boolean {
+            if (!current) return false
+            return when (id) {
+                android.R.id.copy -> selectionOverlay.copy()
+                android.R.id.paste, android.R.id.pasteAsPlainText -> pasteFromClipboard()
+                else -> super.performContextMenuAction(id)
+            }
+        }
 
         override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
             super.commitText(text, newCursorPosition)

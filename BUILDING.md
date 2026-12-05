@@ -47,7 +47,14 @@ The smoke suite covers live phone sessions, keyboard switching, terminal input, 
 ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.verifyAdaptiveResize=true
 ```
 
-Current rendering covers the visible grid, resolved colors, common text attributes and cursor shape. Selection, advanced decorations and terminal-specific accessibility are future work.
+Current rendering covers the visible grid, resolved colors, common text attributes and cursor shape. Advanced decorations and terminal-specific accessibility are future work.
+
+
+## Selection and clipboard
+
+Long-press terminal output to select a word, then drag either handle and tap **Copy**. Selection covers the visible grid, including history you have already scrolled to. Soft wraps are joined and printed line breaks are kept. Tap the terminal to clear the selection.
+
+Choose **Paste** in terminal options to paste into the focused shell. On a physical keyboard, use **Ctrl+Shift+C** and **Ctrl+Shift+V**, or **Ctrl+Insert** and **Shift+Insert**. Plain **Ctrl+C** still interrupts the shell. Paste uses libghostty’s current terminal mode, including bracketed paste, and asks for confirmation when the text could execute commands immediately.
 
 ## Settings
 

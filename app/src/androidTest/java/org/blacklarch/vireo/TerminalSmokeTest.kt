@@ -78,6 +78,38 @@ class TerminalSmokeTest {
     }
 
     @Test
+    fun selectionPreservesWrapsAndPasteUsesLiveTerminalMode() {
+        val home = (instrumentation.targetContext.filesDir.absolutePath + '\u0000').encodeToByteArray()
+        val handle = NativeTerminal.open(24, 16, 8, 16, home)
+        try {
+            awaitFrame(handle) { it.hasShellPrompt() }
+            val prefix = "12345678901234567890123"
+            send(handle, "printf '\\033[2J\\033[H%s\\n%s\\n' ${prefix}界é FINAL\r")
+            val frame = awaitFrame(handle) {
+                it.text().startsWith(prefix) && it.cells.any { cell -> cell.text == "é" } &&
+                    it.text().contains("FINAL")
+            }
+            assertTrue(frame.wrappedRows[0])
+            val selection = TerminalSelection.at(frame, 0)
+            selection.move(SelectionHandle.End, frame.cells.indexOfFirst { it.text == "F" } + 4)
+            assertEquals("${prefix}界é\nFINAL", selection.text())
+            val wide = frame.cells.indexOfFirst { it.text == "界" }
+            val wideSelection = TerminalSelection.at(frame, wide + 1)
+            wideSelection.move(SelectionHandle.End, wide)
+            assertEquals("界", wideSelection.text())
+
+            NativeTerminal.resize(handle, 80, 16, 8, 16)
+            send(handle, "stty raw -echo; printf '\\033[?2004h%s%s\\r\\n' PASTE _READY; " +
+                "dd bs=1 count=15 2>/dev/null | od -An -tx1; stty sane\r")
+            awaitFrame(handle) { it.text().contains("PASTE_READY") }
+            assertEquals(0, NativeTerminal.paste(handle, "abc".encodeToByteArray(), false))
+            awaitFrame(handle) { it.text().contains("1b 5b 32 30 30 7e 61 62 63 1b 5b 32 30 31 7e") }
+        } finally {
+            NativeTerminal.close(handle)
+        }
+    }
+
+    @Test
     fun activityImePhysicalKeysAndCanvas() {
         val activity = instrumentation.startActivitySync(
             Intent(instrumentation.targetContext, MainActivity::class.java)

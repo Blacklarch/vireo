@@ -43,6 +43,18 @@ JNIEXPORT void JNICALL JNI_METHOD(key)(JNIEnv *env, jobject self, jlong handle, 
     if (!vireo_key(SESSION(handle), key, modifiers)) fail(env, "Could not encode key", EINVAL);
 }
 
+JNIEXPORT jint JNICALL JNI_METHOD(paste)(JNIEnv *env, jobject self, jlong handle, jbyteArray data,
+                                         jboolean confirmed) {
+    (void)self;
+    jsize length = (*env)->GetArrayLength(env, data);
+    jbyte *bytes = (*env)->GetByteArrayElements(env, data, NULL);
+    if (!bytes) return -1;
+    int result = vireo_vt_paste(vireo_terminal(SESSION(handle)), (const uint8_t *)bytes,
+                                (size_t)length, confirmed == JNI_TRUE);
+    (*env)->ReleaseByteArrayElements(env, data, bytes, JNI_ABORT);
+    return result;
+}
+
 JNIEXPORT void JNICALL JNI_METHOD(resize)(JNIEnv *env, jobject self, jlong handle, jint cols,
                                             jint rows, jint width, jint height) {
     (void)self;

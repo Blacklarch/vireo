@@ -58,6 +58,7 @@ internal fun WorkspaceToolbar(
     onSessions: () -> Unit,
     onKeyboard: () -> Unit,
     onChooseKeyboard: (KeyboardKind) -> Unit,
+    onPaste: () -> Unit,
     onSettings: () -> Unit,
     onConfigureKeys: () -> Unit,
 ) {
@@ -151,6 +152,10 @@ internal fun WorkspaceToolbar(
         Box {
             ToolbarIcon(R.drawable.ic_more, "Terminal options", onClick = { menuOpen = true })
             DropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(text = { Text("Paste") }, enabled = activeStatus == SessionStatus.Active, onClick = {
+                    menuOpen = false
+                    onPaste()
+                })
                 DropdownMenuItem(text = { Text("Keyboard") }, enabled = activeStatus == SessionStatus.Active, onClick = {
                     menuOpen = false
                     onKeyboard()

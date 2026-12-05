@@ -21,6 +21,7 @@ internal object NativeTerminal {
 
     external fun open(columns: Int, rows: Int, width: Int, height: Int, home: ByteArray): Long
     external fun write(handle: Long, bytes: ByteArray)
+    external fun paste(handle: Long, bytes: ByteArray, confirmed: Boolean): Int
     external fun key(handle: Long, code: Int, modifiers: Int)
     external fun resize(handle: Long, columns: Int, rows: Int, width: Int, height: Int)
     external fun scroll(handle: Long, rows: Int)
@@ -33,6 +34,7 @@ internal data class Grid(val columns: Int, val rows: Int, val width: Int, val he
 
 internal sealed interface TerminalInput {
     data class Text(val value: String) : TerminalInput
+    data class Paste(val value: String, val confirmed: Boolean = false) : TerminalInput
     data class Key(val code: Int, val modifiers: Int = 0) : TerminalInput
     data class Scroll(val rows: Int) : TerminalInput
 }
@@ -55,6 +57,8 @@ internal class TerminalSession(
     val state = stateFlow.asStateFlow()
     private val inputWarningFlow = MutableStateFlow(false)
     val inputWarning = inputWarningFlow.asStateFlow()
+    private val pendingPasteFlow = MutableStateFlow<String?>(null)
+    val pendingPaste = pendingPasteFlow.asStateFlow()
 
     private var closed = false
     private var input = Channel<TerminalInput>(64)
@@ -68,11 +72,20 @@ internal class TerminalSession(
 
     fun send(event: TerminalInput) {
         if (closed || stateFlow.value.status != SessionStatus.Active) return
-        if (event is TerminalInput.Text && event.value.length > 16_384) {
+        val length = when (event) {
+            is TerminalInput.Text -> event.value.length
+            is TerminalInput.Paste -> event.value.length
+            else -> 0
+        }
+        if (length > 16_384) {
             inputWarningFlow.value = true
         } else {
             inputWarningFlow.value = input.trySend(event).isFailure
         }
+    }
+
+    fun dismissPaste() {
+        pendingPasteFlow.value = null
     }
 
     fun close() {
@@ -90,6 +103,7 @@ internal class TerminalSession(
         input = queue
         stateFlow.value = SessionState()
         inputWarningFlow.value = false
+        dismissPaste()
         worker = scope.launch(Dispatchers.IO) {
             var handle = 0L
             var frame: TerminalFrame? = null
@@ -149,6 +163,13 @@ internal class TerminalSession(
             is TerminalInput.Text -> {
                 NativeTerminal.scroll(handle, 0)
                 NativeTerminal.write(handle, event.value.encodeToByteArray())
+            }
+            is TerminalInput.Paste -> {
+                when (NativeTerminal.paste(handle, event.value.encodeToByteArray(), event.confirmed)) {
+                    0 -> NativeTerminal.scroll(handle, 0)
+                    1 -> pendingPasteFlow.value = event.value
+                    else -> inputWarningFlow.value = true
+                }
             }
             is TerminalInput.Key -> {
                 NativeTerminal.scroll(handle, 0)

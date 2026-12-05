@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.blacklarch.vireo
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.util.TypedValue
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -30,6 +36,8 @@ import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 class AdaptiveTerminalTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -119,6 +127,110 @@ class AdaptiveTerminalTest {
             await("The dark keyboard did not return") { hasControl("Hide keyboard") }
         } finally {
             finish()
+        }
+    }
+
+    @Test
+    fun selectsTerminalOutputAndPastesIntoTheFocusedShell() {
+        launch()
+        try {
+            waitForShell("Shell 1")
+            val clipboard = instrumentation.targetContext.getSystemService(ClipboardManager::class.java)
+            enter("Shell 1", "printf '\\033[2J\\033[H%s %s\\n%s %s\\n' ALPHA BETA GAMMA DELTA")
+            await("The selection fixture did not render at the top of the terminal") {
+                onMain { pane("Shell 1")?.frame?.text()?.startsWith("ALPHA BETA") == true }
+            }
+
+            val (first, startHandle, endDrag) = onMain {
+                val terminal = checkNotNull(pane("Shell 1"))
+                val metrics = terminal.resources.displayMetrics
+                val font = terminal.context.getSharedPreferences("keyboard", 0)
+                    .getInt("fontSize", DefaultTerminalFontSize).coerceIn(TerminalFontSizes)
+                val paint = Paint().apply {
+                    typeface = Typeface.MONOSPACE
+                    textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, font.toFloat(), metrics)
+                }
+                val cellWidth = ceil(paint.measureText("M"))
+                val cellHeight = ceil(paint.fontSpacing)
+                val bounds = IntArray(2)
+                terminal.getLocationOnScreen(bounds)
+                val x = bounds[0] + terminal.paddingLeft
+                val y = bounds[1] + terminal.paddingTop
+                val radius = 6f * metrics.density
+                fun point(dx: Float, dy: Float) = (x + dx).roundToInt() to (y + dy).roundToInt()
+                Triple(point(cellWidth * 2, cellHeight / 2), point(5 * cellWidth + radius, cellHeight + radius / 2),
+                    point(11 * cellWidth + radius, 2 * cellHeight + radius / 2))
+            }
+            fun hold() {
+                shell("input swipe ${first.first} ${first.second} ${first.first} ${first.second} 850")
+                await("Long press did not make Copy available") {
+                    onMain {
+                        pane("Shell 1")?.createAccessibilityNodeInfo()?.actionList
+                            ?.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_COPY) == true
+                    }
+                }
+            }
+            hold()
+            shell("input swipe ${startHandle.first} ${startHandle.second} ${endDrag.first} ${endDrag.second} 450")
+            assertTrue(onMain {
+                checkNotNull(pane("Shell 1")).performAccessibilityAction(AccessibilityNodeInfo.ACTION_COPY, null)
+            })
+            await("Dragging the end handle did not copy two lines") {
+                onMain { clipboard.primaryClip?.getItemAt(0)?.text?.toString() == "ALPHA BETA\nGAMMA DELTA" }
+            }
+
+            hold()
+            hardwareKey(KeyEvent.KEYCODE_C, KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON)
+            await("Ctrl+Shift+C did not copy the selected word") {
+                onMain { clipboard.primaryClip?.getItemAt(0)?.text?.toString() == "ALPHA" }
+            }
+
+            click("New session")
+            waitForShell("Shell 2")
+            onMain { clipboard.setPrimaryClip(ClipData.newPlainText("Vireo test", "printf '\\n%s%s\\n' MENU _PASTE")) }
+            click("Terminal options")
+            click("Paste")
+            hardwareKey(KeyEvent.KEYCODE_ENTER)
+            waitForText("Shell 2", "MENU_PASTE")
+
+            onMain { clipboard.setPrimaryClip(ClipData.newPlainText("Vireo test", "printf '\\n%s%s\\n' KEY _PASTE")) }
+            hardwareKey(KeyEvent.KEYCODE_V, KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON)
+            hardwareKey(KeyEvent.KEYCODE_ENTER)
+            waitForText("Shell 2", "KEY_PASTE")
+
+            onMain { clipboard.setPrimaryClip(ClipData.newPlainText("Vireo test", "printf '\\n%s%s\\n' SAFE _PASTE\n")) }
+            hardwareKey(KeyEvent.KEYCODE_V, KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON)
+            await("A shell paste with a newline did not ask for confirmation") { hasControl("Paste into Shell 2?") }
+            assertFalse(onMain { pane("Shell 2")?.frame?.text()?.contains("SAFE_PASTE") == true })
+            click("Cancel")
+            waitForShell("Shell 2")
+            hardwareKey(KeyEvent.KEYCODE_V, KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON)
+            await("The paste confirmation did not return") { hasControl("Paste into Shell 2?") }
+            click("Paste")
+            waitForText("Shell 2", "SAFE_PASTE")
+
+            enter("Shell 2", "sleep 30")
+            waitForText("Shell 2", "sleep 30")
+            hardwareKey(KeyEvent.KEYCODE_C, KeyEvent.META_CTRL_ON)
+            enter("Shell 2", "printf '\\n%s%s\\n' INTERRUPT _OK")
+            waitForText("Shell 2", "INTERRUPT_OK")
+            click("Choose session")
+            click("Select Shell 1")
+            waitForText("Shell 1", "ALPHA BETA")
+            assertFalse(onMain { checkNotNull(pane("Shell 1")?.frame).text().contains("MENU_PASTE") })
+        } finally {
+            finish()
+        }
+    }
+
+    private fun hardwareKey(code: Int, modifiers: Int = 0) {
+        await("The focused shell did not accept a physical key event") {
+            onMain {
+                val terminal = panes().firstOrNull { it.selectedPane && it.active && it.hasWindowFocus() }
+                if (terminal == null || !terminal.requestFocus()) return@onMain false
+                val time = SystemClock.uptimeMillis()
+                terminal.dispatchKeyEvent(KeyEvent(time, time, KeyEvent.ACTION_DOWN, code, 0, modifiers))
+            }
         }
     }
 

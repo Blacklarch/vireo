@@ -79,6 +79,29 @@ bool vireo_vt_scroll(Vt *vt, int rows) {
     return OK(ghostty_terminal_scroll_viewport(vt->terminal, behavior));
 }
 
+static bool read_paste(void *userdata, GhosttyString mime, GhosttyWriter writer) {
+    (void)mime;
+    const GhosttyString *text = userdata;
+    return text->len == 0 || writer.write(writer.userdata, text->ptr, text->len);
+}
+
+int vireo_vt_paste(Vt *vt, const uint8_t *data, size_t length, bool confirmed) {
+    static const GhosttyString mime = { (const uint8_t *)"text/plain", sizeof("text/plain") - 1 };
+    GhosttyString text = { data, length };
+    GhosttyPaste paste = GHOSTTY_INIT_SIZED(GhosttyPaste);
+    paste.location = GHOSTTY_CLIPBOARD_LOCATION_STANDARD;
+    paste.source = GHOSTTY_PASTE_SOURCE_CLIPBOARD;
+    paste.mimes = &mime;
+    paste.mimes_len = 1;
+    paste.reader = (GhosttyMimeReader){ .read = read_paste, .userdata = &text };
+    paste.allow_unsafe = confirmed;
+    switch (ghostty_terminal_paste(vt->terminal, &paste, NULL)) {
+        case GHOSTTY_SUCCESS: return 0;
+        case GHOSTTY_REJECTED: return 1;
+        default: return -1;
+    }
+}
+
 static GhosttyKey translate_key(int key) {
     switch (key) {
         case AKEYCODE_ENTER:
@@ -151,20 +174,25 @@ const int32_t *vireo_vt_snapshot(Vt *vt, size_t *length) {
     visible = visible && OK(RENDER(CURSOR_VIEWPORT_X, &x)) && OK(RENDER(CURSOR_VIEWPORT_Y, &y));
     if (visible) RENDER(CURSOR_VIEWPORT_WIDE_TAIL, &wide);
 
-    // Header, then one five-integer descriptor and its Unicode codepoints per cell.
+    // Header, then one wrap flag per row followed by its cell descriptors and codepoints.
     const int32_t header[] = {
         cols, rows, argb(colors.background),
         visible ? (int32_t)y * cols + x - (wide && x > 0) : -1,
         cursor, argb(colors.cursor_has_value ? colors.cursor : colors.foreground), wide ? 2 : 1,
     };
     size_t at = sizeof(header) / sizeof(*header);
-    if (!reserve(vt, at + (size_t)cols * rows * 5)) return NULL;
+    if (!reserve(vt, at + rows + (size_t)cols * rows * 5)) return NULL;
     for (size_t i = 0; i < at; i++) vt->snapshot[i] = header[i];
 
     for (uint16_t row = 0; row < rows; row++) {
+        GhosttyRow raw_row;
+        bool wrapped;
         if (!ghostty_render_state_row_iterator_next(vt->rows) ||
+            !OK(ghostty_render_state_row_get(vt->rows, GHOSTTY_RENDER_STATE_ROW_DATA_RAW, &raw_row)) ||
+            !OK(ghostty_row_get(raw_row, GHOSTTY_ROW_DATA_WRAP, &wrapped)) ||
             !OK(ghostty_render_state_row_get(vt->rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,
-                                             &vt->cells))) return NULL;
+                                             &vt->cells)) || !reserve(vt, at + 1)) return NULL;
+        vt->snapshot[at++] = wrapped;
         for (uint16_t col = 0; col < cols; col++) {
             if (!ghostty_render_state_row_cells_next(vt->cells)) return NULL;
             GhosttyCell raw;
@@ -180,7 +208,12 @@ const int32_t *vireo_vt_snapshot(Vt *vt, size_t *length) {
             vt->snapshot[at++] = argb(style.flags & GHOSTTY_STYLE_FLAG_INVERSE ? bg : fg);
             vt->snapshot[at++] = argb(style.flags & GHOSTTY_STYLE_FLAG_INVERSE ? fg : bg);
             vt->snapshot[at++] = style.flags;
-            vt->snapshot[at++] = width == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1;
+            switch (width) {
+                case GHOSTTY_CELL_WIDE_WIDE: vt->snapshot[at++] = 2; break;
+                case GHOSTTY_CELL_WIDE_SPACER_TAIL: vt->snapshot[at++] = 0; break;
+                case GHOSTTY_CELL_WIDE_SPACER_HEAD: vt->snapshot[at++] = -1; break;
+                default: vt->snapshot[at++] = 1; break;
+            }
             vt->snapshot[at++] = (int32_t)count;
             if (count) {
                 GhosttyCodepointBuffer graphemes = { .ptr = (uint32_t *)(vt->snapshot + at), .cap = count };

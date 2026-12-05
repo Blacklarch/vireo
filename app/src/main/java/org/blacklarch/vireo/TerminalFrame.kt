@@ -17,6 +17,7 @@ internal data class TerminalFrame(
     val cursorStyle: Int,
     val cursorColor: Int,
     val cursorSpan: Int,
+    val wrappedRows: BooleanArray,
     val cells: List<TerminalCell>,
 ) {
     companion object {
@@ -24,7 +25,9 @@ internal data class TerminalFrame(
             val columns = data[0]
             val rows = data[1]
             var offset = 7
-            val cells = List(columns * rows) {
+            val wrapped = BooleanArray(rows)
+            val cells = List(columns * rows) { index ->
+                if (index % columns == 0) wrapped[index / columns] = data[offset++] != 0
                 val foreground = data[offset++]
                 val background = data[offset++]
                 val flags = data[offset++]
@@ -34,7 +37,7 @@ internal data class TerminalFrame(
                 offset += count
                 TerminalCell(foreground, background, flags, span, text)
             }
-            return TerminalFrame(columns, rows, data[2], data[3], data[4], data[5], data[6], cells)
+            return TerminalFrame(columns, rows, data[2], data[3], data[4], data[5], data[6], wrapped, cells)
         }
     }
 }

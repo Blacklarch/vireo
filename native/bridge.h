@@ -19,4 +19,5 @@ void vireo_close(Session *session);
 void vireo_output(void *output, const uint8_t *data, size_t len);
 
 bool vireo_vt_scroll(Vt *vt, int rows);
+int vireo_vt_paste(Vt *vt, const uint8_t *data, size_t length, bool confirmed);
 const int32_t *vireo_vt_snapshot(Vt *vt, size_t *length);

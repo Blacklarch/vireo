@@ -21,10 +21,12 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -201,6 +203,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                                 onSessions = { showSessions = true },
                                 onKeyboard = { state.focused?.let { showKeyboard(it, keyboardKind) } },
                                 onChooseKeyboard = ::chooseKeyboard,
+                                onPaste = { focusedId?.let { views[it]?.pasteFromClipboard() } },
                                 onSettings = { openSettings(SettingsPage.Main) },
                                 onConfigureKeys = { openSettings(SettingsPage.Shortcuts) },
                             )
@@ -225,7 +228,10 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                         }
                         if (activeTab != null && (customKeyboardVisible || !layout.wide || systemKeyboardVisible)) {
                             Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).then(chrome)) {
-                                val send: (TerminalInput) -> Unit = { input -> workspace.send(activeTab.id, input) }
+                                val send: (TerminalInput) -> Unit = { input ->
+                                    views[activeTab.id]?.clearTextSelection()
+                                    workspace.send(activeTab.id, input)
+                                }
                                 if (customKeyboardVisible) {
                                     key(activeTab.id) {
                                         TerminalKeyboard(
@@ -266,6 +272,7 @@ private fun TerminalPane(
 ) {
     val state by session.state.collectAsState()
     val inputWarning by session.inputWarning.collectAsState()
+    val pendingPaste by session.pendingPaste.collectAsState()
     val insets = with(LocalDensity.current) { 12.dp.roundToPx() }
     var view by remember { mutableStateOf<TerminalView?>(null) }
     val shape = RoundedCornerShape(12.dp)
@@ -278,6 +285,22 @@ private fun TerminalPane(
 
     LaunchedEffect(focused, view) {
         if (focused) view?.requestFocus()
+    }
+
+    val paste = pendingPaste
+    if (focused && paste != null && state.status == SessionStatus.Active) {
+        AlertDialog(
+            onDismissRequest = session::dismissPaste,
+            title = { Text("Paste into $title?") },
+            text = { Text("This text could run commands immediately.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    session.dismissPaste()
+                    workspace.send(session.id, TerminalInput.Paste(paste, confirmed = true))
+                }) { Text("Paste") }
+            },
+            dismissButton = { TextButton(onClick = session::dismissPaste) { Text("Cancel") } },
+        )
     }
 
     Box(frame.background(terminalBackground)) {
