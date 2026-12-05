@@ -111,6 +111,8 @@ class TerminalSmokeTest {
 
     @Test
     fun activityImePhysicalKeysAndCanvas() {
+        // Skip the first-launch welcome so it does not cover the terminal.
+        instrumentation.targetContext.getSharedPreferences("onboarding", 0).edit().putBoolean("done", true).commit()
         val activity = instrumentation.startActivitySync(
             Intent(instrumentation.targetContext, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -162,7 +164,7 @@ class TerminalSmokeTest {
                     })
             }
         } finally {
-            instrumentation.runOnMainSync { activity.finish() }
+            instrumentation.runOnMainSync { (activity as MainActivity).exit() }
         }
     }
 

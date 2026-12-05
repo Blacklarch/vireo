@@ -67,6 +67,7 @@ internal fun WorkspaceToolbar(
     onPaste: () -> Unit,
     onSettings: () -> Unit,
     onConfigureKeys: () -> Unit,
+    onExit: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var navigationOpen by remember { mutableStateOf(false) }
@@ -207,6 +208,11 @@ internal fun WorkspaceToolbar(
                         workspace.showSinglePane()
                     })
                 }
+                HorizontalDivider()
+                DropdownMenuItem(text = { Text("Exit Vireo") }, onClick = {
+                    menuOpen = false
+                    onExit()
+                })
             }
         }
     }

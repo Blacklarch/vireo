@@ -49,8 +49,27 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
 internal enum class SettingsPage(val title: String) {
-    Main("Settings"), Terminal("Terminal"), Keyboard("Keyboard"), Shortcuts("Shortcut keys"),
+    Main("Settings"), Appearance("Appearance"), Terminal("Terminal"), Keyboard("Keyboard"),
+    Shortcuts("Shortcut keys"), Sessions("Sessions"),
 }
+
+private class SettingsEntry(
+    val page: SettingsPage,
+    val icon: Int,
+    val subtitle: String,
+    val keywords: String,
+)
+
+private val settingsEntries = listOf(
+    SettingsEntry(SettingsPage.Appearance, R.drawable.ic_settings, "Light, dark, Material You",
+        "appearance theme light dark system material you dynamic colour color"),
+    SettingsEntry(SettingsPage.Terminal, R.drawable.ic_terminal, "Colors, font, size, cursor",
+        "terminal font size text typeface colour color scheme solarized cursor block bar underline"),
+    SettingsEntry(SettingsPage.Keyboard, R.drawable.ic_keyboard, "Default keyboard and shortcut keys",
+        "keyboard default vireo android system shortcut keys accessory"),
+    SettingsEntry(SettingsPage.Sessions, R.drawable.ic_sessions, "Background sessions and restoring tabs",
+        "sessions background notification keep running restore tabs persistence"),
+)
 
 @Composable
 internal fun SettingsScreen(
@@ -98,29 +117,25 @@ internal fun SettingsScreen(
                             keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
                         )
                         val terms = query.trim().split(Regex("\\s+"))
-                        val terminalMatch = terms.all { "terminal font size text".contains(it, ignoreCase = true) }
-                        val keyboardMatch = terms.all {
-                            "keyboard default vireo android system shortcut keys accessory".contains(it, ignoreCase = true)
+                        val matches = settingsEntries.filter { entry ->
+                            terms.all { "${entry.page.title} ${entry.keywords}".contains(it, ignoreCase = true) }
                         }
-                        if (terminalMatch) {
-                            SettingsLink(R.drawable.ic_terminal, "Terminal", "Font size") {
+                        matches.forEach { entry ->
+                            SettingsLink(entry.icon, entry.page.title, entry.subtitle) {
                                 focus.clearFocus()
-                                onNavigate(SettingsPage.Terminal)
+                                onNavigate(entry.page)
                             }
                         }
-                        if (keyboardMatch) {
-                            SettingsLink(R.drawable.ic_keyboard, "Keyboard", "Default keyboard and shortcut keys") {
-                                focus.clearFocus()
-                                onNavigate(SettingsPage.Keyboard)
-                            }
-                        }
-                        if (!terminalMatch && !keyboardMatch) {
+                        if (matches.isEmpty()) {
                             Text("No matching settings", Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
                         }
                     }
+                    SettingsPage.Appearance -> AppearanceSettings(workspace.appearance)
+                    SettingsPage.Sessions -> SessionSettings(workspace)
                     SettingsPage.Terminal -> {
                         val size by workspace.terminalFontSize.collectAsState()
                         FontSizeCard(size, workspace::setTerminalFontSize)
+                        TerminalAppearanceSettings(workspace.appearance)
                     }
                     SettingsPage.Keyboard -> {
                         val selected by workspace.defaultKeyboard.collectAsState()
@@ -183,13 +198,7 @@ private fun FontSizeCard(size: Int, onChange: (Int) -> Unit) {
                 steps = TerminalFontSizes.last - TerminalFontSizes.first - 1,
                 modifier = Modifier.semantics { contentDescription = "Terminal font size" },
             )
-            Surface(shape = RoundedCornerShape(10.dp), color = terminalBackground) {
-                Text(
-                    "\$ echo Vireo\nVireo",
-                    Modifier.fillMaxWidth().padding(12.dp),
-                    fontFamily = FontFamily.Monospace, fontSize = size.sp, lineHeight = (size + 5).sp,
-                )
-            }
+            TerminalPreview(size)
         }
     }
 }

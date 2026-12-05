@@ -130,7 +130,7 @@ internal fun TerminalKeyboard(
         dispatch(TerminalInput.Text(if (alt) "\u001b$character" else character))
     }
 
-    Column(Modifier.fillMaxWidth().background(terminalBackground)) {
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
         KeyboardStrip {
             // Keep the keyboard switch and dismissal reachable even on the compact layout.
             StripKey("IME", "Use system keyboard", metrics, onClick = onSystemKeyboard)

@@ -40,6 +40,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -54,7 +55,7 @@ import androidx.window.layout.FoldingFeature
 private enum class LibraryPage { Workspaces, Files, Connections }
 
 @Composable
-internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?) {
+internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?, onExit: () -> Unit = {}) {
     val state by workspace.state.collectAsState()
     val projects by workspace.projects.collectAsState()
     val activeProject by workspace.activeProject.collectAsState()
@@ -136,7 +137,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
         LocalContentColor provides MaterialTheme.colorScheme.onSurface,
     ) {
         BoxWithConstraints(
-            Modifier.fillMaxSize().background(terminalBackground)
+            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
                 .windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
                 .onGloballyPositioned { origin = it.positionInWindow() },
         ) {
@@ -245,6 +246,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                                 onPaste = { focusedId?.let { views[it]?.pasteFromClipboard() } },
                                 onSettings = { openSettings(SettingsPage.Main) },
                                 onConfigureKeys = { openSettings(SettingsPage.Shortcuts) },
+                                onExit = onExit,
                             )
                         }
                         val paneArea = Modifier.weight(1f).fillMaxWidth()
@@ -368,7 +370,9 @@ private fun TerminalPane(
         )
     }
 
-    Box(frame.background(terminalBackground)) {
+    val terminalColors = LocalTerminalColors.current
+    val typeface = LocalTerminalTypeface.current
+    Box(frame.background(Color(terminalColors.background))) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { context ->
@@ -389,6 +393,7 @@ private fun TerminalPane(
             update = {
                 it.contentDescription = "Terminal screen, $title"
                 it.onKeyboardRequest = onKeyboard
+                it.setTerminalTypeface(typeface)
                 it.setTerminalFontSize(fontSize)
                 it.active = state.status == SessionStatus.Active
                 it.selectedPane = focused

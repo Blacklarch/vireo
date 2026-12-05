@@ -57,8 +57,8 @@ internal class TerminalView(context: Context) : View(context) {
             invalidate()
         }
 
-    private val normal = Typeface.MONOSPACE
-    private val italic = Typeface.create(normal, Typeface.ITALIC)
+    private var normal: Typeface = Typeface.MONOSPACE
+    private var italic: Typeface = Typeface.create(normal, Typeface.ITALIC)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = normal
         textSize = scaledFontSize(DefaultTerminalFontSize)
@@ -107,17 +107,30 @@ internal class TerminalView(context: Context) : View(context) {
         isFocusable = true
         isFocusableInTouchMode = true
         isClickable = true
+        // The pane border shows focus; Android's grey keyboard-focus wash would hide the terminal colors.
+        defaultFocusHighlightEnabled = false
         contentDescription = "Terminal screen"
     }
 
     fun setTerminalFontSize(size: Int) {
         val pixels = scaledFontSize(size)
         if (pixels == paint.textSize) return
+        paint.textSize = pixels
+        remeasure()
+    }
+
+    fun setTerminalTypeface(typeface: Typeface) {
+        if (typeface == normal) return
+        normal = typeface
+        italic = Typeface.create(typeface, Typeface.ITALIC)
+        remeasure()
+    }
+
+    private fun remeasure() {
         clearTextSelection()
         paint.typeface = normal
         paint.isFakeBoldText = false
         paint.isStrikeThruText = false
-        paint.textSize = pixels
         cellWidth = ceil(paint.measureText("M")).toInt().coerceAtLeast(1)
         cellHeight = ceil(paint.fontSpacing).toInt().coerceAtLeast(1)
         baseline = -paint.fontMetrics.ascent

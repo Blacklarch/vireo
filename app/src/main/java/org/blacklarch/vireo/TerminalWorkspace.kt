@@ -3,13 +3,16 @@ package org.blacklarch.vireo
 
 import android.app.Application
 import android.content.Context
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal const val DefaultTerminalFontSize = 14
@@ -34,7 +37,8 @@ internal data class WorkspaceState(
     fun session(id: Int?): TerminalSession? = tabs.firstOrNull { it.id == id }?.session
 }
 
-internal class TerminalWorkspace(application: Application) : AndroidViewModel(application) {
+internal class TerminalWorkspace(application: Application, val appearance: Appearance) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val sshStore = SshStore(application)
     private val sshProfilesFlow = MutableStateFlow(sshStore.read())
     val sshProfiles = sshProfilesFlow.asStateFlow()
@@ -47,9 +51,8 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
     val activeProject = activeProjectFlow.asStateFlow()
     private val runningProjects = mutableMapOf<String?, WorkspaceState>()
     private val preferences = application.getSharedPreferences("keyboard", Context.MODE_PRIVATE)
-    private val defaultKeyboardKind = MutableStateFlow(
-        if (preferences.getBoolean("system", false)) KeyboardKind.System else KeyboardKind.Vireo,
-    )
+    // Android's keyboard with the accessory row is the default; the Vireo keyboard is opt-in.
+    private val defaultKeyboardKind = MutableStateFlow(storedKeyboard())
     val defaultKeyboard = defaultKeyboardKind.asStateFlow()
     private val keyboardKind = MutableStateFlow(defaultKeyboardKind.value)
     val keyboard = keyboardKind.asStateFlow()
@@ -61,13 +64,55 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
         AccessoryKey.entries.filter { preferences.getBoolean(it.name, it in defaultAccessories) },
     )
     val accessories = accessoryPreferences.asStateFlow()
+    private val sessionStore = SessionStore(application)
+    private val restoreTabsFlow = MutableStateFlow(preferences.getBoolean("restoreTabs", true))
+    val restoreTabs = restoreTabsFlow.asStateFlow()
+    private val keepAliveFlow = MutableStateFlow(preferences.getBoolean("keepAlive", true))
+    val keepAlive = keepAliveFlow.asStateFlow()
+    /** Resolved terminal colors; the UI resolves "Match app theme" against the current app colors. */
+    val terminalColors = MutableStateFlow(TerminalScheme.VireoDark.resolve(VireoDarkColors))
     private var nextId = 1
     private val workspace = MutableStateFlow(WorkspaceState(emptyList()))
     val state = workspace.asStateFlow()
+    private val sessionCountFlow = MutableStateFlow(0)
+    /** Open sessions across every workspace, including ones that are not on screen. */
+    val sessionCount = sessionCountFlow.asStateFlow()
+    private val exitFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    /** Emits when the user exits Vireo, so open windows can close. */
+    val exits = exitFlow.asSharedFlow()
+
+    private var started = false
 
     init {
         writeShellRc(application.filesDir)
-        newSession()
+        scope.launch {
+            workspace.collect { current ->
+                sessionCountFlow.value = current.tabs.size + runningProjects.values.sumOf { it.tabs.size }
+            }
+        }
+    }
+
+    private fun storedKeyboard() =
+        if (preferences.getBoolean("system", true)) KeyboardKind.System else KeyboardKind.Vireo
+
+    /**
+     * Opens the first sessions when a window appears: restored tabs if available, otherwise one
+     * new shell. Does nothing while sessions are already running. After [exitAll] it re-reads
+     * saved settings so the next window starts fresh.
+     */
+    fun start() {
+        if (started) return
+        started = true
+        defaultKeyboardKind.value = storedKeyboard()
+        keyboardKind.value = defaultKeyboardKind.value
+        fontSize.value = preferences.getInt("fontSize", DefaultTerminalFontSize).coerceIn(TerminalFontSizes)
+        accessoryPreferences.value = AccessoryKey.entries.filter { preferences.getBoolean(it.name, it in defaultAccessories) }
+        keepAliveFlow.value = preferences.getBoolean("keepAlive", true)
+        restoreTabsFlow.value = preferences.getBoolean("restoreTabs", true)
+        projectsFlow.value = store.read()
+        sshProfilesFlow.value = sshStore.read()
+        val snapshot = sessionStore.read()?.takeIf { restoreTabsFlow.value }
+        if (snapshot != null) restoreSnapshot(snapshot) else newSession()
     }
 
     fun displayFolder(folder: String) = store.displayFolder(folder)
@@ -158,6 +203,7 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
     private fun updateState(next: WorkspaceState) {
         workspace.value = next
         saveActiveLayout()
+        persistSession()
     }
 
     fun filesRoot(): File =
@@ -170,7 +216,7 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
     }
 
     private fun newTab(title: String, root: File, folder: String?): ShellTab =
-        ShellTab(TerminalSession(nextId++, home, tabDirectory(root, folder), viewModelScope), title, folder)
+        ShellTab(TerminalSession(nextId++, home, tabDirectory(root, folder), scope, terminalColors, appearance.cursor), title, folder)
 
     private fun tabDirectory(root: File, folder: String?): ByteArray? =
         if (folder == null) directoryBytes(root.path)
@@ -202,7 +248,7 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
     fun connectSsh(id: String, password: String) {
         val profile = sshProfilesFlow.value.firstOrNull { it.id == id } ?: return
         val request = SshRequest(profile, password.encodeToByteArray())
-        appendTab(ShellTab(TerminalSession(nextId++, home, null, viewModelScope, request), profile.name))
+        appendTab(ShellTab(TerminalSession(nextId++, home, null, scope, terminalColors, appearance.cursor, request), profile.name))
     }
 
     fun trustSshHost(session: TerminalSession, fingerprint: String): Boolean {
@@ -342,9 +388,66 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
         if (current.focused == id) current.session(id)?.send(input)
     }
 
-    override fun onCleared() {
-        (runningProjects.values + workspace.value).flatMap { it.tabs }.forEach { it.session.close() }
-        super.onCleared()
+    fun setRestoreTabs(enabled: Boolean) {
+        restoreTabsFlow.value = enabled
+        preferences.edit().putBoolean("restoreTabs", enabled).apply()
+        if (enabled) persistSession() else sessionStore.clear()
+    }
+
+    /** Saves tab names, folders and layout so they can reopen if Android stops the process. */
+    fun persistSession() {
+        if (!started || !restoreTabsFlow.value) return
+        val current = workspace.value
+        val local = current.tabs.filter { it.session.ssh == null }
+        val fallback = filesRoot().path
+        fun position(id: Int?) = local.indexOfFirst { it.id == id }
+        sessionStore.write(SessionSnapshot(
+            activeProjectFlow.value,
+            local.map { tab ->
+                val directory = tab.session.currentDirectory()
+                    ?: tab.session.startingDirectory?.decodeToString()?.trimEnd('\u0000') ?: fallback
+                RestoredTab(tab.title, tab.folder, directory)
+            },
+            position(current.primary), position(current.secondary), position(current.focused),
+            current.splitAxis, current.sideBySideFraction, current.stackedFraction, current.maximized,
+        ))
+    }
+
+    private fun restoreSnapshot(snapshot: SessionSnapshot) {
+        val project = projectsFlow.value.firstOrNull { it.id == snapshot.project }
+        val root = project?.folder?.let(::File) ?: homeFolder
+        val tabs = snapshot.tabs.map { saved ->
+            val directory = File(saved.directory).takeIf { it.isDirectory } ?: root
+            ShellTab(
+                TerminalSession(nextId++, home, directoryBytes(directory.path), scope, terminalColors, appearance.cursor),
+                saved.title, saved.folder,
+            )
+        }
+        val primary = tabs.getOrNull(snapshot.primary)?.id ?: tabs.first().id
+        val secondary = tabs.getOrNull(snapshot.secondary)?.id?.takeIf { it != primary }
+        val focused = tabs.getOrNull(snapshot.focused)?.id?.takeIf { it == primary || it == secondary } ?: primary
+        activeProjectFlow.value = project?.id
+        workspace.value = WorkspaceState(tabs, primary, secondary, focused, snapshot.maximized && secondary != null,
+            snapshot.axis, snapshot.sideBySide, snapshot.stacked)
+    }
+
+    fun setKeepAlive(enabled: Boolean) {
+        keepAliveFlow.value = enabled
+        preferences.edit().putBoolean("keepAlive", enabled).apply()
+    }
+
+    /** Ends every shell and SSH session. The next window starts fresh through [start]. */
+    fun exitAll() {
+        saveActiveLayout()
+        val sessions = (runningProjects.values + workspace.value).flatMap { it.tabs }
+        runningProjects.clear()
+        activeProjectFlow.value = null
+        workspace.value = WorkspaceState(emptyList())
+        sessions.forEach { it.session.close() }
+        // Exiting is a deliberate fresh start, so nothing reopens next time.
+        sessionStore.clear()
+        started = false
+        exitFlow.tryEmit(Unit)
     }
 }
 

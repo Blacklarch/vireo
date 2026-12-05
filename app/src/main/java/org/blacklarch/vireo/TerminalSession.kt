@@ -9,6 +9,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -29,6 +30,8 @@ internal object NativeTerminal {
     external fun scroll(handle: Long, rows: Int)
     external fun pump(handle: Long): Int
     external fun snapshot(handle: Long): IntArray
+    external fun theme(handle: Long, colors: IntArray, cursorStyle: Int, applyCursor: Boolean)
+    external fun pid(handle: Long): Int
     external fun close(handle: Long)
 }
 
@@ -55,6 +58,8 @@ internal class TerminalSession(
     private val home: ByteArray,
     var startingDirectory: ByteArray?,
     private val scope: CoroutineScope,
+    private val colors: StateFlow<TerminalColors>,
+    private val cursor: StateFlow<CursorShape>,
     val ssh: SshRequest? = null,
 ) {
     private val geometry = MutableStateFlow<Grid?>(null)
@@ -65,6 +70,7 @@ internal class TerminalSession(
     private val pendingPasteFlow = MutableStateFlow<String?>(null)
     val pendingPaste = pendingPasteFlow.asStateFlow()
 
+    @Volatile private var pid = 0
     private var closed = false
     private var input = Channel<TerminalInput>(64)
     private var worker: Job? = null
@@ -87,6 +93,13 @@ internal class TerminalSession(
         } else {
             inputWarningFlow.value = input.trySend(event).isFailure
         }
+    }
+
+    /** The local shell's current folder, read from /proc while it runs; null for SSH or ended shells. */
+    fun currentDirectory(): String? {
+        val process = pid.takeIf { it > 0 } ?: return null
+        return runCatching { java.io.File("/proc/$process/cwd").canonicalPath }.getOrNull()
+            ?.takeIf { it != "/proc/$process/cwd" }
     }
 
     fun dismissPaste() {
@@ -133,6 +146,7 @@ internal class TerminalSession(
                 if (ssh == null) {
                     val start = directory ?: throw IOException("The starting folder is outside the workspace or unavailable.")
                     handle = NativeTerminal.open(grid.columns, grid.rows, grid.width, grid.height, home, start)
+                    pid = NativeTerminal.pid(handle)
                 } else {
                     val pair = ParcelFileDescriptor.createSocketPair()
                     pair[1].use { peer ->
@@ -142,6 +156,9 @@ internal class TerminalSession(
                         remote = ssh.open(grid, peer)
                     }
                 }
+                var appliedColors = colors.value
+                var appliedCursor = cursor.value
+                NativeTerminal.theme(handle, appliedColors.encode(), appliedCursor.native, true)
                 frame = TerminalFrame.decode(NativeTerminal.snapshot(handle))
                 stateFlow.value = SessionState(SessionStatus.Active, frame)
                 var delayMs = 16L
@@ -160,8 +177,15 @@ internal class TerminalSession(
                         NativeTerminal.resize(handle, grid.columns, grid.rows, grid.width, grid.height)
                         remote?.resize(grid)
                     }
+                    val themed = colors.value != appliedColors || cursor.value != appliedCursor
+                    if (themed) {
+                        val cursorChanged = cursor.value != appliedCursor
+                        appliedColors = colors.value
+                        appliedCursor = cursor.value
+                        NativeTerminal.theme(handle, appliedColors.encode(), appliedCursor.native, cursorChanged)
+                    }
                     val result = NativeTerminal.pump(handle)
-                    val changed = resized || first != null || result and 1 != 0
+                    val changed = themed || resized || first != null || result and 1 != 0
                     if (changed) frame = TerminalFrame.decode(NativeTerminal.snapshot(handle))
                     if (result and 2 != 0) break
                     if (changed) stateFlow.value = SessionState(SessionStatus.Active, frame)
@@ -175,6 +199,7 @@ internal class TerminalSession(
             } catch (failure: LinkageError) {
                 error = failure.message ?: "Could not load the native terminal"
             } finally {
+                pid = 0
                 if (handle != 0L) NativeTerminal.close(handle)
                 remote?.close()
                 if (hostKey == null || !isActive) ssh?.clearPassword()

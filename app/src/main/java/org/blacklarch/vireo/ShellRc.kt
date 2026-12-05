@@ -8,6 +8,9 @@ import java.io.File
 private val shellRc = """
     # Managed by Vireo and rewritten on launch. Put your own settings in ~/.mkshrc.
     set +o nohup
+    # Command history survives restarts; delete this file to clear it.
+    HISTFILE=${'$'}HOME/.config/vireo/history
+    HISTSIZE=2000
     VIREO_HOME=${'$'}(cd "${'$'}HOME" 2>/dev/null && pwd -P)
     PS1='${'$'}{|
     	local e=${'$'}?

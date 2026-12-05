@@ -813,12 +813,14 @@ class AdaptiveTerminalTest {
     }
 
     private fun launch() {
+        // Skip the first-launch welcome so it does not cover the terminal.
+        instrumentation.targetContext.getSharedPreferences("onboarding", 0).edit().putBoolean("done", true).commit()
         instrumentation.startActivitySync(Intent(instrumentation.targetContext, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     private fun finish() {
-        onMain { activity()?.finish() }
+        onMain { activity()?.exit() }
         await("The terminal activity did not finish") { onMain { activity() == null } }
     }
 
