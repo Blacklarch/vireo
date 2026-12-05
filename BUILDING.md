@@ -1,6 +1,6 @@
 # Build and test Vireo
 
-Vireo runs on ARM64 Android 12 and newer and targets Android 16 (API 36). Tap a terminal or choose **Keyboard** from the terminal options to open the Android keyboard. The accessory row sends Escape, Tab, Ctrl+C and arrow keys to the running program. Swipe down over the terminal to read earlier output. Enter `exit` to close the shell, then tap **Restart** to open a fresh one. The local shell runs as the ordinary app UID and starts in Vireo's private files directory.
+Vireo runs on ARM64 Android 12 and newer and targets Android 16 (API 36). Tap a terminal or choose **Keyboard** from the terminal options to show the preferred keyboard. Vireo's dark keyboard has Shift, symbols, long-press alternates, and one-shot Ctrl and Alt. Use **IME** or **Use system keyboard** to open Android's keyboard, and **Use Vireo keyboard** in terminal options to switch back. **Accessory keys** lets you choose which shortcuts appear. Vireo remembers the keyboard choice and shortcuts. Swipe down over the terminal to read earlier output. Enter `exit` to close the shell, then tap **Restart** to open a fresh one. The local shell runs as the ordinary app UID and starts in Vireo's private files directory.
 
 ## Toolchain
 
@@ -37,15 +37,17 @@ The smoke suite checks the shell UID, PTY resize, VT color and graphemes, a VT r
 
 On a phone, tap the session pill to switch between running shells or manage them. The **New session** button opens a new shell in the focused pane. Wider windows show session tabs and a navigation rail. The rail starts icon-only and can show labels when enough space is available.
 
-Every window opens with one pane. On wide windows, **Split pane** opens a second shell. Tap a pane or select its tab to direct keyboard and accessory input to it. **Single pane** removes the split and keeps both sessions available as tabs. Shrinking the window shows the focused pane; widening it restores a split you opened. A separating vertical hinge reserves the gap between panes. A horizontal separating hinge keeps controls and terminals within one available panel.
+Every new window opens with one pane. On wide windows, **Split pane** opens a second shell. Choose **Stack panes** or **Place panes side by side** from terminal options when both arrangements fit. Drag the handle to resize the panes, or focus it and use the arrow keys. **Maximize pane** temporarily shows the focused shell, and **Restore split** brings back the saved divider position. **Single pane** removes the split and keeps both sessions available as tabs.
 
-The smoke suite covers phone session switching and hinge geometry. On a dedicated ARM64 emulator, the opt-in adaptive UI test also injects a separating hinge, verifies that both panes avoid it, and resizes the app from wide to compact and back. It restores the emulator's prior display overrides.
+Tap a pane or select its tab to direct keyboard and accessory input to it. Shrinking the window shows the focused pane. Widening restores an open split. On a separating fold, the hinge sets the divider position so both shells stay within their panels.
+
+The smoke suite covers live phone sessions, keyboard switching, terminal input, and hinge geometry. On a dedicated ARM64 emulator, the opt-in adaptive UI test also checks both divider directions, maximize and restore, vertical and horizontal hinges, and a wide-to-compact resize. It restores the emulator's prior display overrides.
 
 ```sh
 ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.verifyAdaptiveResize=true
 ```
 
-Current rendering covers the visible grid, resolved colors, common text attributes and cursor shape. Selection, advanced decorations, font and keyboard settings, and terminal-specific accessibility are future work.
+Current rendering covers the visible grid, resolved colors, common text attributes and cursor shape. Selection, advanced decorations, terminal font controls, and terminal-specific accessibility are future work.
 
 ## Licensing
 

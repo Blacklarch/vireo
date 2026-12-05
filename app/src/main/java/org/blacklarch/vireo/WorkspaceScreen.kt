@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.blacklarch.vireo
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -8,13 +9,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -53,13 +52,47 @@ import androidx.window.layout.FoldingFeature
 @Composable
 internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?) {
     val state by workspace.state.collectAsState()
+    val keyboardKind by workspace.keyboard.collectAsState()
+    val accessories by workspace.accessories.collectAsState()
+    var keyboardOpen by rememberSaveable { mutableStateOf(false) }
+    var showAccessorySettings by rememberSaveable { mutableStateOf(false) }
     var showSessions by rememberSaveable { mutableStateOf(false) }
     var showLabels by rememberSaveable { mutableStateOf(false) }
     var origin by remember { mutableStateOf(Offset.Zero) }
     val views = remember { mutableStateMapOf<Int, TerminalView>() }
-    val activeTab = state.tabs.firstOrNull { it.id == state.focused }
+    val focusedId = state.focused
+    val activeTab = state.tabs.firstOrNull { it.id == focusedId }
     val activeStatus = activeTab?.session?.state?.collectAsState()?.value?.status
-    val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val systemKeyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val wantsVireoKeyboard = keyboardOpen && keyboardKind == KeyboardKind.Vireo &&
+        activeStatus == SessionStatus.Active && !showSessions && !showAccessorySettings
+    val customKeyboardVisible = wantsVireoKeyboard && !systemKeyboardVisible
+
+    LaunchedEffect(wantsVireoKeyboard, systemKeyboardVisible, focusedId) {
+        if (wantsVireoKeyboard && systemKeyboardVisible) {
+            focusedId?.let { views[it]?.hideSystemKeyboard() }
+        }
+    }
+
+    fun showKeyboard(id: Int, kind: KeyboardKind) {
+        when (kind) {
+            KeyboardKind.Vireo -> {
+                keyboardOpen = true
+                views[id]?.post { views[id]?.hideSystemKeyboard() }
+            }
+            KeyboardKind.System -> {
+                keyboardOpen = false
+                views[id]?.post { views[id]?.showKeyboard() }
+            }
+        }
+    }
+
+    fun chooseKeyboard(kind: KeyboardKind) {
+        workspace.chooseKeyboard(kind)
+        state.focused?.let { showKeyboard(it, kind) }
+    }
+
+    BackHandler(enabled = customKeyboardVisible) { keyboardOpen = false }
 
     CompositionLocalProvider(
         LocalLayoutDirection provides LayoutDirection.Ltr,
@@ -72,23 +105,47 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
         ) {
             val density = LocalDensity.current
             val width = maxWidth
+            val height = maxHeight
+            val keyHeight = ((height - 160.dp) / 4).coerceIn(25.dp, 48.dp)
             val vertical = fold?.takeIf { it.orientation == FoldingFeature.Orientation.VERTICAL }
             val gap = vertical?.let {
                 with(density) { HingeGap((it.bounds.left - origin.x).toDp(), (it.bounds.right - origin.x).toDp()) }
             }
             val horizontal = fold?.takeIf { it.orientation == FoldingFeature.Orientation.HORIZONTAL }
-            val top = horizontal?.let { with(density) { (it.bounds.top - origin.y).toDp() } }
-            val bottom = horizontal?.let { with(density) { (it.bounds.bottom - origin.y).toDp() } }
-            val avoidHorizontal = top != null && bottom != null && top > 0.dp && bottom < maxHeight
-            val useUpperPanel = avoidHorizontal && checkNotNull(top) >= maxHeight - checkNotNull(bottom)
-            val topInset = if (avoidHorizontal && !useUpperPanel) checkNotNull(bottom) else 0.dp
-            val bottomInset = if (useUpperPanel) maxHeight - checkNotNull(top) else 0.dp
-            val layout = TerminalLayout.measure(width, maxHeight - topInset - bottomInset, showLabels, gap)
-            val splitVisible = state.secondary != null && layout.canSplit
+            val horizontalGap = horizontal?.let {
+                with(density) { HingeGap((it.bounds.top - origin.y).toDp(), (it.bounds.bottom - origin.y).toDp()) }
+            }?.takeIf { it.start > 0.dp && it.end < height }
+            val keyboardHeight = when {
+                customKeyboardVisible -> keyHeight * 4 + 69.dp
+                systemKeyboardVisible || width < 600.dp -> 47.dp
+                else -> 0.dp
+            }
+            val layout = TerminalLayout.measure(width, height, showLabels, gap, horizontalGap, keyboardHeight)
+            val axis = layout.axis(state.splitAxis)
+            val visibleAxis = axis.takeIf { state.secondary != null && !state.maximized }
+            val splitVisible = visibleAxis != null
+            val singleAtHorizontalHinge = !splitVisible && horizontalGap != null
+            val useUpperPanel = singleAtHorizontalHinge &&
+                checkNotNull(horizontalGap).start >= height - horizontalGap.end
+            val topInset = if (singleAtHorizontalHinge && !useUpperPanel) checkNotNull(horizontalGap).end else 0.dp
+            val bottomInset = if (useUpperPanel) height - checkNotNull(horizontalGap).start else 0.dp
             val avoidVertical = vertical?.occlusionType == FoldingFeature.OcclusionType.FULL
             val chrome = if (avoidVertical) Modifier.absolutePadding(
                 left = layout.chromeLeft, right = layout.chromeRight,
             ) else Modifier
+
+            @Composable
+            fun Pane(id: Int, modifier: Modifier) {
+                val tab = state.tabs.first { it.id == id }
+                key(id) {
+                    TerminalPane(
+                        tab.session, tab.title, state.focused == id, layout.wide, modifier, workspace,
+                        onKeyboard = { showKeyboard(id, keyboardKind) },
+                        onAttach = { views[id] = it },
+                        onDetach = { if (views[id] === it) views.remove(id) },
+                    )
+                }
+            }
 
             Row(Modifier.fillMaxSize().padding(top = topInset, bottom = bottomInset)) {
                 if (layout.wide) {
@@ -111,57 +168,48 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                         WorkspaceToolbar(
                             state = state,
                             wide = layout.wide,
-                            canSplit = layout.canSplit,
+                            splitAxes = layout.splitAxes,
+                            currentAxis = axis,
                             activeStatus = activeStatus,
                             workspace = workspace,
                             onSessions = { showSessions = true },
-                            onKeyboard = {
-                                state.focused?.let { id -> views[id]?.post { views[id]?.showKeyboard() } }
-                            },
+                            onKeyboard = { state.focused?.let { showKeyboard(it, keyboardKind) } },
+                            onChooseKeyboard = ::chooseKeyboard,
+                            onConfigureKeys = { showAccessorySettings = true },
                         )
                     }
-                    if (state.focused == null) {
-                        Box(Modifier.weight(1f).fillMaxWidth().then(chrome), contentAlignment = Alignment.Center) {
+                    val paneArea = Modifier.weight(1f).fillMaxWidth()
+                        .then(if (splitVisible) Modifier else chrome)
+                        .padding(if (layout.wide) PaneMargin else 0.dp)
+                    when {
+                        focusedId == null -> Box(paneArea, contentAlignment = Alignment.Center) {
                             FilledTonalButton(onClick = workspace::newSession) { Text("New session") }
                         }
-                    } else {
-                        Row(
-                            Modifier.weight(1f).fillMaxWidth().then(if (splitVisible) Modifier else chrome)
-                                .padding(
-                                    horizontal = if (layout.wide) 8.dp else 0.dp,
-                                    vertical = if (layout.wide) 8.dp else 0.dp,
-                                ),
-                        ) {
-                            val ids = if (splitVisible) listOfNotNull(state.primary, state.secondary)
-                                else listOfNotNull(state.focused)
-                            val divider = layout.hinge?.width?.coerceAtLeast(8.dp) ?: 8.dp
-                            val hingeInset = 8.dp + (divider - (layout.hinge?.width ?: divider)) / 2
-                            ids.forEachIndexed { index, id ->
-                                if (index > 0) Spacer(Modifier.width(divider))
-                                val weight = when {
-                                    !splitVisible || layout.hinge == null -> 1f
-                                    index == 0 -> (layout.leftOfHinge - hingeInset).value
-                                    else -> (layout.rightOfHinge - hingeInset).value
-                                }
-                                val session = checkNotNull(state.session(id))
-                                val title = state.tabs.first { it.id == id }.title
-                                key(id) {
-                                    TerminalPane(
-                                        session, title, state.focused == id, layout.wide,
-                                        Modifier.weight(weight).fillMaxHeight(), workspace,
-                                        onAttach = { views[id] = it },
-                                        onDetach = { if (views[id] === it) views.remove(id) },
+                        visibleAxis != null -> TwoTerminalPanes(
+                            axis = visibleAxis,
+                            requestedFraction = state.fraction(visibleAxis),
+                            fold = if (visibleAxis == PaneAxis.SideBySide) vertical else horizontal,
+                            onResize = { adjust -> workspace.resizeSplit(visibleAxis, adjust) },
+                            modifier = paneArea,
+                            first = { Pane(checkNotNull(state.primary), it) },
+                            second = { Pane(checkNotNull(state.secondary), it) },
+                        )
+                        else -> Box(paneArea) { Pane(focusedId, Modifier.fillMaxSize()) }
+                    }
+                    if (activeTab != null && (customKeyboardVisible || !layout.wide || systemKeyboardVisible)) {
+                        Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).then(chrome)) {
+                            val send: (TerminalInput) -> Unit = { input -> workspace.send(activeTab.id, input) }
+                            if (customKeyboardVisible) {
+                                key(activeTab.id) {
+                                    TerminalKeyboard(
+                                        accessories, active = true, keyHeight, send,
+                                        onSystemKeyboard = { chooseKeyboard(KeyboardKind.System) },
+                                        onHide = { keyboardOpen = false },
+                                        onConfigure = { showAccessorySettings = true },
                                     )
                                 }
-                            }
-                        }
-                    }
-                    if (activeTab != null && (!layout.wide || keyboardVisible)) {
-                        Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).then(chrome)) {
-                            Column {
-                                AccessoryRow(activeStatus == SessionStatus.Active) { input ->
-                                    workspace.send(activeTab.id, input)
-                                }
+                            } else {
+                                AccessoryRow(accessories, activeStatus == SessionStatus.Active, send)
                             }
                         }
                     }
@@ -173,6 +221,9 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
     if (showSessions) {
         SessionDialog(state, workspace, dismiss = { showSessions = false })
     }
+    if (showAccessorySettings) {
+        AccessorySettings(accessories, workspace::setAccessory, onDismiss = { showAccessorySettings = false })
+    }
 }
 
 @Composable
@@ -183,6 +234,7 @@ private fun TerminalPane(
     framed: Boolean,
     modifier: Modifier,
     workspace: TerminalWorkspace,
+    onKeyboard: () -> Unit,
     onAttach: (TerminalView) -> Unit,
     onDetach: (TerminalView) -> Unit,
 ) {
@@ -217,10 +269,12 @@ private fun TerminalPane(
             },
             onRelease = {
                 it.active = false
+                it.onKeyboardRequest = {}
                 onDetach(it)
             },
             update = {
                 it.contentDescription = "Terminal screen, $title"
+                it.onKeyboardRequest = onKeyboard
                 it.active = state.status == SessionStatus.Active
                 it.selectedPane = focused
                 it.frame = state.frame

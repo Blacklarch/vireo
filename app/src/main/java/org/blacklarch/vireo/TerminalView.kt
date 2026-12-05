@@ -18,6 +18,8 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import kotlin.math.ceil
 import kotlin.math.min
 
@@ -25,6 +27,7 @@ internal class TerminalView(context: Context) : View(context) {
     var onGrid: (Grid) -> Unit = {}
     var onInput: (TerminalInput) -> Unit = {}
     var onPaneFocus: () -> Unit = {}
+    var onKeyboardRequest: () -> Unit = {}
     var active = false
         set(value) {
             if (field == value) return
@@ -176,7 +179,8 @@ internal class TerminalView(context: Context) : View(context) {
     override fun performClick(): Boolean {
         super.performClick()
         onPaneFocus()
-        showKeyboard()
+        requestFocus()
+        if (active) onKeyboardRequest()
         return true
     }
 
@@ -185,6 +189,11 @@ internal class TerminalView(context: Context) : View(context) {
             requestFocus()
             context.getSystemService(InputMethodManager::class.java).showSoftInput(this, 0)
         }
+    }
+
+    fun hideSystemKeyboard() {
+        ViewCompat.getWindowInsetsController(this)?.hide(WindowInsetsCompat.Type.ime())
+        context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(windowToken, 0)
     }
 
     override fun onCheckIsTextEditor() = true

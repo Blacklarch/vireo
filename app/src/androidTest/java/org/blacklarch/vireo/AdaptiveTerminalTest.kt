@@ -6,11 +6,15 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import androidx.compose.ui.unit.dp
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
@@ -25,6 +29,7 @@ import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
+import kotlin.math.abs
 
 class AdaptiveTerminalTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -71,6 +76,52 @@ class AdaptiveTerminalTest {
     }
 
     @Test
+    fun darkKeyboardTypesCommandsInterruptsAndSwitchesToSystemKeyboard() {
+        launch()
+        try {
+            waitForShell("Shell 1")
+            tap("Terminal screen, Shell 1")
+            // Capture the positions once. Android's accessibility snapshot swaps individual key
+            // labels on different frames while a physical key keeps the same position.
+            val labels = listOf("e", "c", "h", "o", "v", "i", "r", "w").map { "Type $it" } +
+                listOf("Space", "Shift", "Symbols", "Enter", "Control", "Use system keyboard")
+            val keys = labels.associateWith(::keyBounds)
+            listOf("Type e", "Type c", "Type h", "Type o", "Space", "Shift", "Type v",
+                "Type i", "Type r", "Type e", "Type o", "Symbols", "Type r", "Type w", "Enter")
+                .forEach { tap(keys.getValue(it)) }
+            await("The in-app keyboard never printed the command result") {
+                onMain {
+                    val frame = pane("Shell 1")?.frame ?: return@onMain false
+                    frame.cells.chunked(frame.columns).any { line ->
+                        line.joinToString("") { it.text.ifEmpty { " " } }.trimEnd() == "Vireo42"
+                    }
+                }
+            }
+
+            enter("Shell 1", "sleep 30")
+            waitForText("Shell 1", "sleep 30")
+            SystemClock.sleep(100)
+            listOf("Control", "Symbols", "Type c").forEach { tap(keys.getValue(it)) }
+            enter("Shell 1", "printf '\\n%s%s\\n' INTER RUPTED")
+            waitForText("Shell 1", "INTERRUPTED")
+
+            tap(keys.getValue("Use system keyboard"))
+            await("Android's keyboard did not replace Vireo's keyboard") {
+                onMain {
+                    activity()?.window?.decorView?.let { view ->
+                        ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime())
+                    } == true
+                } && !hasControl("Hide keyboard")
+            }
+            click("Terminal options")
+            click("Use Vireo keyboard")
+            await("The dark keyboard did not return") { hasControl("Hide keyboard") }
+        } finally {
+            finish()
+        }
+    }
+
+    @Test
     fun separatingHingeReservesSpaceForBothPanes() {
         val layout = TerminalLayout.measure(1060.dp, 700.dp, false, HingeGap(512.dp, 548.dp))
         assertEquals(64.dp, layout.railWidth)
@@ -79,7 +130,10 @@ class AdaptiveTerminalTest {
         assertEquals(36.dp, layout.hinge?.width)
         assertTrue(layout.canSplit)
         assertTrue(TerminalLayout.measure(800.dp, 700.dp, false, null).canSplit)
-        assertFalse(TerminalLayout.measure(680.dp, 700.dp, false, null).canSplit)
+        assertEquals(setOf(PaneAxis.Stacked), TerminalLayout.measure(680.dp, 700.dp, false, null).splitAxes)
+        assertEquals(setOf(PaneAxis.Stacked), TerminalLayout.measure(
+            1060.dp, 700.dp, false, null, horizontalFold = HingeGap(330.dp, 370.dp),
+        ).splitAxes)
         assertFalse(TerminalLayout.measure(1060.dp, 290.dp, false, null).canSplit)
         assertFalse(TerminalLayout.measure(1060.dp, 700.dp, false, HingeGap(350.dp, 400.dp)).canSplit)
     }
@@ -130,6 +184,59 @@ class AdaptiveTerminalTest {
             click("Select Shell 2")
             enter("Shell 2", "export VIREO_PROBE=RIGHT; printf '\\n%s%s:%s\\n' PA NE \"\$VIREO_PROBE\"")
             waitForText("Shell 2", "PANE:RIGHT")
+
+            folds.overrideWindowLayoutInfo(TestWindowLayoutInfo(emptyList()))
+            await("The divider did not become movable away from the hinge") { hasControl("Resize split") }
+            val widthBefore = onMain { checkNotNull(pane("Shell 1")).width }
+            dragDivider(dx = 145, dy = 0)
+            await("Dragging the divider did not widen the first pane") {
+                onMain { (pane("Shell 1")?.width ?: 0) > widthBefore + 60 }
+            }
+            val resizedWidth = onMain { checkNotNull(pane("Shell 1")).width }
+
+            click("Maximize pane")
+            await("Maximize did not leave just the focused pane on screen") {
+                onMain { panes().singleOrNull()?.contentDescription == "Terminal screen, Shell 2" }
+            }
+            enter("Shell 2", "printf '\\n%s%s:%s\\n' MA X \"\$VIREO_PROBE\"")
+            waitForText("Shell 2", "MAX:RIGHT")
+            click("Restore split")
+            await("Restore did not keep the dragged split size") {
+                onMain { abs((pane("Shell 1")?.width ?: 0) - resizedWidth) <= 2 && panes().size == 2 }
+            }
+
+            click("Terminal options")
+            click("Stack panes")
+            await("The split did not stack the two shells") {
+                onMain {
+                    val first = pane("Shell 1")?.windowBounds()
+                    val second = pane("Shell 2")?.windowBounds()
+                    first != null && second != null && first.bottom < second.top
+                }
+            }
+            val heightBefore = onMain { checkNotNull(pane("Shell 1")).height }
+            dragDivider(dx = 0, dy = 100)
+            await("Dragging the horizontal divider did not grow the top pane") {
+                onMain { (pane("Shell 1")?.height ?: 0) > heightBefore + 40 }
+            }
+
+            val horizontalHinge = onMain {
+                testFoldingFeature(
+                    activity = checkNotNull(activity()),
+                    state = FoldingFeature.State.HALF_OPENED,
+                    orientation = FoldingFeature.Orientation.HORIZONTAL,
+                    size = 42,
+                )
+            }
+            folds.overrideWindowLayoutInfo(TestWindowLayoutInfo(listOf(horizontalHinge)))
+            await("The panes did not use the horizontal hinge") {
+                onMain {
+                    val first = pane("Shell 1")?.windowBounds()
+                    val second = pane("Shell 2")?.windowBounds()
+                    first != null && second != null && first.bottom <= horizontalHinge.bounds.top &&
+                        second.top >= horizontalHinge.bounds.bottom
+                } && !hasControl("Resize split")
+            }
 
             folds.overrideWindowLayoutInfo(TestWindowLayoutInfo(emptyList()))
             shell("wm size 850x1300")
@@ -212,6 +319,60 @@ class AdaptiveTerminalTest {
             val terminal = checkNotNull(pane(title))
             terminal.onCreateInputConnection(EditorInfo()).commitText("$command\n", 1)
         }
+    }
+
+    private fun dragDivider(dx: Int, dy: Int) {
+        val bounds = Rect()
+        await("Could not locate the pane divider") {
+            val node = matchingNode(instrumentation.uiAutomation.rootInActiveWindow, "Resize split")
+            node?.getBoundsInScreen(bounds)
+            node != null && !bounds.isEmpty
+        }
+        val start = SystemClock.uptimeMillis()
+        fun inject(action: Int, fraction: Float) {
+            val event = MotionEvent.obtain(
+                start, SystemClock.uptimeMillis(), action,
+                bounds.exactCenterX() + dx * fraction, bounds.exactCenterY() + dy * fraction, 0,
+            )
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            try {
+                assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true))
+            } finally {
+                event.recycle()
+            }
+        }
+        inject(MotionEvent.ACTION_DOWN, 0f)
+        for (step in 1..10) {
+            SystemClock.sleep(22)
+            inject(MotionEvent.ACTION_MOVE, step / 10f)
+        }
+        inject(MotionEvent.ACTION_UP, 1f)
+    }
+
+    private fun tap(label: String) = tap(keyBounds(label))
+
+    private fun tap(bounds: Rect) {
+        shell("input tap ${bounds.centerX()} ${bounds.centerY()}")
+        SystemClock.sleep(200)
+    }
+
+    private fun keyBounds(label: String): Rect {
+        val bounds = Rect()
+        await({ "Could not locate $label. Current controls: ${visibleDescriptions()}" }) {
+            val node = matchingNode(instrumentation.uiAutomation.rootInActiveWindow, label)
+            node?.getBoundsInScreen(bounds)
+            node?.isVisibleToUser == true && !bounds.isEmpty
+        }
+        return bounds
+    }
+
+    private fun visibleDescriptions(): List<String> {
+        fun collect(node: AccessibilityNodeInfo?): List<String> {
+            if (node == null) return emptyList()
+            return listOfNotNull(node.contentDescription?.toString()) +
+                (0 until node.childCount).flatMap { collect(node.getChild(it)) }
+        }
+        return collect(instrumentation.uiAutomation.rootInActiveWindow).take(48)
     }
 
     private fun hasControl(label: String) = matchingNode(instrumentation.uiAutomation.rootInActiveWindow, label) != null

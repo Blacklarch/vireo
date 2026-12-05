@@ -2,6 +2,7 @@
 package org.blacklarch.vireo
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,12 +17,27 @@ internal data class WorkspaceState(
     val primary: Int? = null,
     val secondary: Int? = null,
     val focused: Int? = primary,
+    val maximized: Boolean = false,
+    val splitAxis: PaneAxis = PaneAxis.SideBySide,
+    val sideBySideFraction: Float = DefaultSplitFraction,
+    val stackedFraction: Float = DefaultSplitFraction,
 ) {
+    fun fraction(axis: PaneAxis): Float = if (axis == PaneAxis.SideBySide) sideBySideFraction else stackedFraction
+
     fun session(id: Int?): TerminalSession? = tabs.firstOrNull { it.id == id }?.session
 }
 
 internal class TerminalWorkspace(application: Application) : AndroidViewModel(application) {
     private val home = (application.filesDir.absolutePath + '\u0000').encodeToByteArray()
+    private val preferences = application.getSharedPreferences("keyboard", Context.MODE_PRIVATE)
+    private val keyboardKind = MutableStateFlow(
+        if (preferences.getBoolean("system", false)) KeyboardKind.System else KeyboardKind.Vireo,
+    )
+    val keyboard = keyboardKind.asStateFlow()
+    private val accessoryPreferences = MutableStateFlow(
+        AccessoryKey.entries.filter { preferences.getBoolean(it.name, it in defaultAccessories) },
+    )
+    val accessories = accessoryPreferences.asStateFlow()
     private var nextId = 1
     private val workspace = MutableStateFlow(WorkspaceState(emptyList()))
     val state = workspace.asStateFlow()
@@ -56,16 +72,48 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
             current.copy(primary = id, focused = id)
         }
 
-    fun split() {
+    fun split(axis: PaneAxis) {
         val current = workspace.value
         if (current.primary == null || current.secondary != null) return
         val tab = newTab()
-        workspace.value = current.copy(tabs = current.tabs + tab, secondary = tab.id, focused = tab.id)
+        workspace.value = current.copy(
+            tabs = current.tabs + tab, secondary = tab.id, focused = tab.id, splitAxis = axis,
+        )
     }
 
     fun showSinglePane() {
         val current = workspace.value
-        workspace.value = current.copy(primary = current.focused, secondary = null)
+        workspace.value = WorkspaceState(current.tabs, primary = current.focused)
+    }
+
+    fun toggleMaximized() {
+        val current = workspace.value
+        if (current.secondary != null) workspace.value = current.copy(maximized = !current.maximized)
+    }
+
+    fun changeAxis(axis: PaneAxis) {
+        val current = workspace.value
+        if (current.secondary != null) workspace.value = current.copy(splitAxis = axis)
+    }
+
+    fun resizeSplit(axis: PaneAxis, adjust: (Float) -> Float) {
+        val current = workspace.value
+        if (current.secondary == null) return
+        workspace.value = when (axis) {
+            PaneAxis.SideBySide -> current.copy(sideBySideFraction = adjust(current.sideBySideFraction))
+            PaneAxis.Stacked -> current.copy(stackedFraction = adjust(current.stackedFraction))
+        }
+    }
+
+    fun chooseKeyboard(kind: KeyboardKind) {
+        keyboardKind.value = kind
+        preferences.edit().putBoolean("system", kind == KeyboardKind.System).apply()
+    }
+
+    fun setAccessory(key: AccessoryKey, enabled: Boolean) {
+        val current = accessoryPreferences.value
+        accessoryPreferences.value = AccessoryKey.entries.filter { if (it == key) enabled else it in current }
+        preferences.edit().putBoolean(key.name, enabled).apply()
     }
 
     fun rename(id: Int, title: String) {
@@ -92,6 +140,13 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
             else -> current.copy(tabs = tabs)
         }
         session.close()
+    }
+
+    private companion object {
+        val defaultAccessories = setOf(
+            AccessoryKey.Escape, AccessoryKey.Tab, AccessoryKey.Interrupt, AccessoryKey.Up,
+            AccessoryKey.Down, AccessoryKey.Left, AccessoryKey.Right,
+        )
     }
 
     fun send(id: Int, input: TerminalInput) {

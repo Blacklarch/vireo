@@ -50,11 +50,14 @@ import androidx.compose.ui.unit.dp
 internal fun WorkspaceToolbar(
     state: WorkspaceState,
     wide: Boolean,
-    canSplit: Boolean,
+    splitAxes: Set<PaneAxis>,
+    currentAxis: PaneAxis?,
     activeStatus: SessionStatus?,
     workspace: TerminalWorkspace,
     onSessions: () -> Unit,
     onKeyboard: () -> Unit,
+    onChooseKeyboard: (KeyboardKind) -> Unit,
+    onConfigureKeys: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var navigationOpen by remember { mutableStateOf(false) }
@@ -124,13 +127,20 @@ internal fun WorkspaceToolbar(
             }
         }
         ToolbarIcon(R.drawable.ic_add, "New session", onClick = workspace::newSession)
-        if (canSplit && state.focused != null) {
+        if (currentAxis != null && state.focused != null) {
             val split = state.secondary != null
             ToolbarIcon(
                 if (split) R.drawable.ic_terminal else R.drawable.ic_split,
                 if (split) "Single pane" else "Split pane",
-                onClick = if (split) workspace::showSinglePane else workspace::split,
+                onClick = if (split) workspace::showSinglePane else ({ workspace.split(currentAxis) }),
             )
+            if (split && wide) {
+                ToolbarIcon(
+                    if (state.maximized) R.drawable.ic_restore else R.drawable.ic_maximize,
+                    if (state.maximized) "Restore split" else "Maximize pane",
+                    onClick = workspace::toggleMaximized,
+                )
+            }
         }
         Box {
             ToolbarIcon(R.drawable.ic_more, "Terminal options", onClick = { menuOpen = true })
@@ -143,7 +153,23 @@ internal fun WorkspaceToolbar(
                     menuOpen = false
                     onSessions()
                 })
-                if (!canSplit && state.secondary != null) {
+                DropdownMenuItem(text = { Text("Use Vireo keyboard") }, enabled = activeStatus == SessionStatus.Active,
+                    onClick = { menuOpen = false; onChooseKeyboard(KeyboardKind.Vireo) })
+                DropdownMenuItem(text = { Text("Use system keyboard") }, enabled = activeStatus == SessionStatus.Active,
+                    onClick = { menuOpen = false; onChooseKeyboard(KeyboardKind.System) })
+                DropdownMenuItem(text = { Text("Accessory keys") }, onClick = {
+                    menuOpen = false
+                    onConfigureKeys()
+                })
+                if (state.secondary != null) {
+                    splitAxes.filterNot { it == currentAxis }.forEach { axis ->
+                        DropdownMenuItem(
+                            text = { Text(if (axis == PaneAxis.Stacked) "Stack panes" else "Place panes side by side") },
+                            onClick = { menuOpen = false; workspace.changeAxis(axis) },
+                        )
+                    }
+                }
+                if (currentAxis == null && state.secondary != null) {
                     DropdownMenuItem(text = { Text("Single pane") }, onClick = {
                         menuOpen = false
                         workspace.showSinglePane()
