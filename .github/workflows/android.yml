@@ -40,5 +40,6 @@ jobs:
       - name: Compile app and device tests
         run: |
           cargo fmt --manifest-path native/Cargo.toml --check
-          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug :app:assembleRelease
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/release/app-release-unsigned.apk
