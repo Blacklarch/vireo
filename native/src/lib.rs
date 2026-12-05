@@ -312,7 +312,11 @@ unsafe extern "C" fn vireo_wait(session: *mut Session, timeout_ms: c_int) -> c_i
     let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout_ms) };
     if ready < 0 {
         let error = io::Error::last_os_error();
-        return if error.kind() == io::ErrorKind::Interrupted { 0 } else { errno(error) };
+        return if error.kind() == io::ErrorKind::Interrupted {
+            0
+        } else {
+            errno(error)
+        };
     }
     if fds[1].revents != 0 {
         let mut count = 0u64;
