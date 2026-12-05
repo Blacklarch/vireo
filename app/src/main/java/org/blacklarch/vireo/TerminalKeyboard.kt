@@ -14,15 +14,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,9 +37,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal enum class KeyboardKind { Vireo, System }
+internal enum class KeyboardKind(val title: String) {
+    Vireo("Vireo keyboard"), System("Android system keyboard"),
+}
 
-internal enum class AccessoryKey(val label: String, val title: String, val keyCode: Int) {
+internal enum class AccessoryKey(val label: String, val title: String, private val keyCode: Int = KeyEvent.KEYCODE_UNKNOWN) {
+    Control("Ctrl", "Control"),
+    Alt("Alt", "Alt"),
     Escape("Esc", "Escape", KeyEvent.KEYCODE_ESCAPE),
     Tab("Tab", "Tab", KeyEvent.KEYCODE_TAB),
     Interrupt("Ctrl+C", "Interrupt", KeyEvent.KEYCODE_UNKNOWN),
@@ -54,15 +54,18 @@ internal enum class AccessoryKey(val label: String, val title: String, val keyCo
     Home("Home", "Home", KeyEvent.KEYCODE_MOVE_HOME),
     End("End", "End", KeyEvent.KEYCODE_MOVE_END);
 
+    val vireoOnly get() = this == Control || this == Alt
+
     fun input(modifiers: Int) = if (this == Interrupt) TerminalInput.Text("\u0003")
         else TerminalInput.Key(keyCode, modifiers)
 }
 
 @Composable
 internal fun AccessoryRow(accessories: List<AccessoryKey>, active: Boolean, send: (TerminalInput) -> Unit) {
-    if (accessories.isEmpty()) return
+    val keys = accessories.filterNot { it.vireoOnly }
+    if (keys.isEmpty()) return
     KeyboardStrip {
-        accessories.forEach { key ->
+        keys.forEach { key ->
             StripKey(key.label, key.title, enabled = active) { send(key.input(0)) }
         }
     }
@@ -103,10 +106,14 @@ internal fun TerminalKeyboard(
             // Keep the keyboard switch and dismissal reachable even on the compact layout.
             StripKey("IME", "Use system keyboard", onClick = onSystemKeyboard)
             StripKey("↓", "Hide keyboard", onClick = onHide)
-            StripKey("Ctrl", "Control", active, selected = control) { control = !control }
-            StripKey("Alt", "Alt", active, selected = alt) { alt = !alt }
             accessories.forEach { key ->
-                StripKey(key.label, key.title, enabled = active) { dispatch(key.input(modifiers)) }
+                when (key) {
+                    AccessoryKey.Control -> StripKey(key.label, key.title, active, selected = control) {
+                        control = !control
+                    }
+                    AccessoryKey.Alt -> StripKey(key.label, key.title, active, selected = alt) { alt = !alt }
+                    else -> StripKey(key.label, key.title, enabled = active) { dispatch(key.input(modifiers)) }
+                }
             }
             StripKey("⋯", "Configure accessory keys", onClick = onConfigure)
         }
@@ -262,31 +269,4 @@ private fun KeyFace(
                 color = foreground.copy(alpha = 0.66f), fontSize = 9.sp, maxLines = 1)
         }
     }
-}
-
-@Composable
-internal fun AccessorySettings(
-    accessories: List<AccessoryKey>,
-    onChange: (AccessoryKey, Boolean) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Accessory keys") },
-        text = {
-            LazyColumn {
-                items(AccessoryKey.entries.size) { index ->
-                    val key = AccessoryKey.entries[index]
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = key in accessories, onCheckedChange = { onChange(key, it) },
-                            modifier = Modifier.semantics { contentDescription = key.title },
-                        )
-                        Text(key.title)
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
-    )
 }

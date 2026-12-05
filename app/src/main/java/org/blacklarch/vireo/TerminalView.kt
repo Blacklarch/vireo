@@ -55,11 +55,11 @@ internal class TerminalView(context: Context) : View(context) {
     private val italic = Typeface.create(normal, Typeface.ITALIC)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = normal
-        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
+        textSize = scaledFontSize(DefaultTerminalFontSize)
     }
-    private val cellWidth = ceil(paint.measureText("M")).toInt().coerceAtLeast(1)
-    private val cellHeight = ceil(paint.fontSpacing).toInt().coerceAtLeast(1)
-    private val baseline = -paint.fontMetrics.ascent
+    private var cellWidth = ceil(paint.measureText("M")).toInt().coerceAtLeast(1)
+    private var cellHeight = ceil(paint.fontSpacing).toInt().coerceAtLeast(1)
+    private var baseline = -paint.fontMetrics.ascent
     private var inputConnectionGeneration = 0
     private var deadKey = 0
     private var scrollDistance = 0f
@@ -94,12 +94,31 @@ internal class TerminalView(context: Context) : View(context) {
         contentDescription = "Terminal screen"
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        if (w > 0 && h > 0) {
-            val columns = ((w - paddingLeft - paddingRight) / cellWidth).coerceIn(2, 512)
-            val rows = ((h - paddingTop - paddingBottom) / cellHeight).coerceIn(1, 512)
-            onGrid(Grid(columns, rows, cellWidth, cellHeight))
-        }
+    fun setTerminalFontSize(size: Int) {
+        val pixels = scaledFontSize(size)
+        if (pixels == paint.textSize) return
+        paint.typeface = normal
+        paint.isFakeBoldText = false
+        paint.isStrikeThruText = false
+        paint.textSize = pixels
+        cellWidth = ceil(paint.measureText("M")).toInt().coerceAtLeast(1)
+        cellHeight = ceil(paint.fontSpacing).toInt().coerceAtLeast(1)
+        baseline = -paint.fontMetrics.ascent
+        scrollDistance = 0f
+        reportGrid(width, height)
+        invalidate()
+    }
+
+    private fun scaledFontSize(size: Int) =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size.toFloat(), resources.displayMetrics)
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = reportGrid(w, h)
+
+    private fun reportGrid(w: Int, h: Int) {
+        if (w <= 0 || h <= 0) return
+        val columns = ((w - paddingLeft - paddingRight) / cellWidth).coerceIn(2, 512)
+        val rows = ((h - paddingTop - paddingBottom) / cellHeight).coerceIn(1, 512)
+        onGrid(Grid(columns, rows, cellWidth, cellHeight))
     }
 
     override fun onDraw(canvas: Canvas) {

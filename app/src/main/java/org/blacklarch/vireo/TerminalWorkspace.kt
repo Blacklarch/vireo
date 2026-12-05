@@ -8,6 +8,9 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+internal const val DefaultTerminalFontSize = 14
+internal val TerminalFontSizes = 10..26
+
 internal data class ShellTab(val session: TerminalSession, val title: String) {
     val id get() = session.id
 }
@@ -30,10 +33,16 @@ internal data class WorkspaceState(
 internal class TerminalWorkspace(application: Application) : AndroidViewModel(application) {
     private val home = (application.filesDir.absolutePath + '\u0000').encodeToByteArray()
     private val preferences = application.getSharedPreferences("keyboard", Context.MODE_PRIVATE)
-    private val keyboardKind = MutableStateFlow(
+    private val defaultKeyboardKind = MutableStateFlow(
         if (preferences.getBoolean("system", false)) KeyboardKind.System else KeyboardKind.Vireo,
     )
+    val defaultKeyboard = defaultKeyboardKind.asStateFlow()
+    private val keyboardKind = MutableStateFlow(defaultKeyboardKind.value)
     val keyboard = keyboardKind.asStateFlow()
+    private val fontSize = MutableStateFlow(
+        preferences.getInt("fontSize", DefaultTerminalFontSize).coerceIn(TerminalFontSizes),
+    )
+    val terminalFontSize = fontSize.asStateFlow()
     private val accessoryPreferences = MutableStateFlow(
         AccessoryKey.entries.filter { preferences.getBoolean(it.name, it in defaultAccessories) },
     )
@@ -107,7 +116,19 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
 
     fun chooseKeyboard(kind: KeyboardKind) {
         keyboardKind.value = kind
+    }
+
+    fun setDefaultKeyboard(kind: KeyboardKind) {
+        defaultKeyboardKind.value = kind
+        chooseKeyboard(kind)
         preferences.edit().putBoolean("system", kind == KeyboardKind.System).apply()
+    }
+
+    fun setTerminalFontSize(size: Int) {
+        val bounded = size.coerceIn(TerminalFontSizes)
+        if (fontSize.value == bounded) return
+        fontSize.value = bounded
+        preferences.edit().putInt("fontSize", bounded).apply()
     }
 
     fun setAccessory(key: AccessoryKey, enabled: Boolean) {
@@ -145,7 +166,7 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
     private companion object {
         val defaultAccessories = setOf(
             AccessoryKey.Escape, AccessoryKey.Tab, AccessoryKey.Interrupt, AccessoryKey.Up,
-            AccessoryKey.Down, AccessoryKey.Left, AccessoryKey.Right,
+            AccessoryKey.Down, AccessoryKey.Left, AccessoryKey.Right, AccessoryKey.Control, AccessoryKey.Alt,
         )
     }
 

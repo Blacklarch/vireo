@@ -47,7 +47,13 @@ The smoke suite covers live phone sessions, keyboard switching, terminal input, 
 ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.verifyAdaptiveResize=true
 ```
 
-Current rendering covers the visible grid, resolved colors, common text attributes and cursor shape. Selection, advanced decorations, terminal font controls, and terminal-specific accessibility are future work.
+Current rendering covers the visible grid, resolved colors, common text attributes and cursor shape. Selection, advanced decorations and terminal-specific accessibility are future work.
+
+## Settings
+
+Open **Settings** from the phone navigation menu or the tablet and foldable rail. **Terminal** sets the font size from 10 to 26 sp and updates the terminal grid and shell dimensions. **Keyboard** sets the keyboard that opens when you tap the terminal. Quick switches in the terminal change the keyboard for the current app session.
+
+**Shortcut keys** controls the accessory row above either keyboard. The Ctrl and Alt modifiers are specific to Vireo’s keyboard. You can also open these controls directly through **Accessory keys** in terminal options. Font size, the default keyboard and shortcut selections survive app restarts.
 
 ## Licensing
 

@@ -80,7 +80,8 @@ class AdaptiveTerminalTest {
         launch()
         try {
             waitForShell("Shell 1")
-            tap("Terminal screen, Shell 1")
+            click("Terminal options")
+            click("Use Vireo keyboard")
             // Capture the positions once. Android's accessibility snapshot swaps individual key
             // labels on different frames while a physical key keeps the same position.
             val labels = listOf("e", "c", "h", "o", "v", "i", "r", "w").map { "Type $it" } +
@@ -122,6 +123,83 @@ class AdaptiveTerminalTest {
     }
 
     @Test
+    fun settingsResizeTheLiveShellAndPersistKeyboardChoices() {
+        val preferences = instrumentation.targetContext.getSharedPreferences("keyboard", 0)
+        val initial = preferences.all
+        preferences.edit().putInt("fontSize", 14).putBoolean("system", false)
+            .putBoolean("Escape", true).commit()
+        try {
+            launch()
+            waitForShell("Shell 1")
+            val originalColumns = onMain { checkNotNull(pane("Shell 1")?.frame).columns }
+            enter("Shell 1", "export VIREO_SETTINGS=kept")
+            click("Open navigation")
+            click("Settings")
+            await("The Settings screen did not open") { hasControl("Search settings") }
+            click("Terminal")
+            await("Terminal settings did not open") { hasControl("Font size") && hasControl("14 sp") }
+            val slider = keyBounds("android.widget.SeekBar")
+            val target = slider.centerX() + slider.width() / 4
+            tap(Rect(target - 2, slider.top, target + 2, slider.bottom))
+            await("The selected size was not reflected in the preview") {
+                (21..23).any { hasControl("$it sp") }
+            }
+            click("Back")
+            click("Keyboard")
+            click("Android system keyboard")
+            click("Shortcut keys")
+            click("Escape")
+            click("Back")
+            click("Back")
+            click("Back")
+            waitForShell("Shell 1")
+            await("Larger text did not reduce the column count") {
+                onMain { (pane("Shell 1")?.frame?.columns ?: Int.MAX_VALUE) < originalColumns }
+            }
+            val columns = onMain { checkNotNull(pane("Shell 1")?.frame).columns }
+            enter("Shell 1", "printf '\\n%s%s:\\n' LIVE \"\$VIREO_SETTINGS\"; stty size")
+            waitForText("Shell 1", "LIVEkept:")
+            await("The shell PTY did not receive the new grid size") {
+                onMain {
+                    val frame = checkNotNull(pane("Shell 1")?.frame)
+                    frame.cells.chunked(frame.columns).any { row ->
+                        row.joinToString("") { it.text.ifEmpty { " " } }.trim() == "${frame.rows} ${frame.columns}"
+                    }
+                }
+            }
+
+            finish()
+            launch()
+            waitForShell("Shell 1")
+            assertEquals(columns, onMain { checkNotNull(pane("Shell 1")?.frame).columns })
+            tap("Terminal screen, Shell 1")
+            await("The selected default did not open the Android keyboard after relaunch") {
+                onMain {
+                    activity()?.window?.decorView?.let { view ->
+                        ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime())
+                    } == true
+                } && !hasControl("Hide keyboard")
+            }
+            assertTrue(hasControl("Tab"))
+            assertFalse(hasControl("Escape"))
+            click("Terminal options")
+            click("Use Vireo keyboard")
+            await("Vireo's keyboard did not return") { hasControl("Hide keyboard") }
+            assertFalse(hasControl("Escape"))
+        } finally {
+            finish()
+            val restore = preferences.edit()
+            listOf("Escape", "system").forEach { key ->
+                val value = initial[key] as? Boolean
+                if (value == null) restore.remove(key) else restore.putBoolean(key, value)
+            }
+            val size = initial["fontSize"] as? Int
+            if (size == null) restore.remove("fontSize") else restore.putInt("fontSize", size)
+            restore.commit()
+        }
+    }
+
+    @Test
     fun separatingHingeReservesSpaceForBothPanes() {
         val layout = TerminalLayout.measure(1060.dp, 700.dp, false, HingeGap(512.dp, 548.dp))
         assertEquals(64.dp, layout.railWidth)
@@ -153,6 +231,10 @@ class AdaptiveTerminalTest {
             waitForShell("Shell 1")
             assertEquals(1, onMain { panes().size })
             assertTrue(hasControl("Terminal"))
+            click("Settings")
+            await("The tablet rail did not open Settings") { hasControl("Search settings") }
+            click("Back")
+            waitForShell("Shell 1")
             val hinge = onMain {
                 testFoldingFeature(
                     activity = checkNotNull(activity()),
@@ -385,7 +467,9 @@ class AdaptiveTerminalTest {
 
     private fun matchingNode(node: AccessibilityNodeInfo?, label: String): AccessibilityNodeInfo? {
         if (node == null) return null
-        if (node.contentDescription?.toString() == label || node.text?.toString() == label) return node
+        if (node.contentDescription?.toString() == label || node.text?.toString() == label ||
+            node.className?.toString() == label
+        ) return node
         repeat(node.childCount) { matchingNode(node.getChild(it), label)?.let { child -> return child } }
         return null
     }

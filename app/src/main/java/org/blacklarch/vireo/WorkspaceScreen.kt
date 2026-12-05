@@ -55,7 +55,9 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
     val keyboardKind by workspace.keyboard.collectAsState()
     val accessories by workspace.accessories.collectAsState()
     var keyboardOpen by rememberSaveable { mutableStateOf(false) }
-    var showAccessorySettings by rememberSaveable { mutableStateOf(false) }
+    val fontSize by workspace.terminalFontSize.collectAsState()
+    var settingsPage by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+    var settingsEntry by rememberSaveable { mutableStateOf(SettingsPage.Main) }
     var showSessions by rememberSaveable { mutableStateOf(false) }
     var showLabels by rememberSaveable { mutableStateOf(false) }
     var origin by remember { mutableStateOf(Offset.Zero) }
@@ -65,7 +67,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
     val activeStatus = activeTab?.session?.state?.collectAsState()?.value?.status
     val systemKeyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val wantsVireoKeyboard = keyboardOpen && keyboardKind == KeyboardKind.Vireo &&
-        activeStatus == SessionStatus.Active && !showSessions && !showAccessorySettings
+        activeStatus == SessionStatus.Active && !showSessions && settingsPage == null
     val customKeyboardVisible = wantsVireoKeyboard && !systemKeyboardVisible
 
     LaunchedEffect(wantsVireoKeyboard, systemKeyboardVisible, focusedId) {
@@ -92,7 +94,23 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
         state.focused?.let { showKeyboard(it, kind) }
     }
 
+    fun openSettings(page: SettingsPage) {
+        keyboardOpen = false
+        focusedId?.let { views[it]?.hideSystemKeyboard() }
+        settingsEntry = page
+        settingsPage = page
+    }
+
+    fun goBackFromSettings() {
+        settingsPage = when (settingsPage) {
+            settingsEntry, null -> null
+            SettingsPage.Shortcuts -> SettingsPage.Keyboard
+            else -> SettingsPage.Main
+        }
+    }
+
     BackHandler(enabled = customKeyboardVisible) { keyboardOpen = false }
+    BackHandler(enabled = settingsPage != null) { goBackFromSettings() }
 
     CompositionLocalProvider(
         LocalLayoutDirection provides LayoutDirection.Ltr,
@@ -122,7 +140,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
             }
             val layout = TerminalLayout.measure(width, height, showLabels, gap, horizontalGap, keyboardHeight)
             val axis = layout.axis(state.splitAxis)
-            val visibleAxis = axis.takeIf { state.secondary != null && !state.maximized }
+            val visibleAxis = axis.takeIf { state.secondary != null && !state.maximized && settingsPage == null }
             val splitVisible = visibleAxis != null
             val singleAtHorizontalHinge = !splitVisible && horizontalGap != null
             val useUpperPanel = singleAtHorizontalHinge &&
@@ -139,7 +157,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                 val tab = state.tabs.first { it.id == id }
                 key(id) {
                     TerminalPane(
-                        tab.session, tab.title, state.focused == id, layout.wide, modifier, workspace,
+                        tab.session, tab.title, state.focused == id, layout.wide, fontSize, modifier, workspace,
                         onKeyboard = { showKeyboard(id, keyboardKind) },
                         onAttach = { views[id] = it },
                         onDetach = { if (views[id] === it) views.remove(id) },
@@ -155,61 +173,71 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                         onToggle = if (layout.canExpandRail) {
                             { showLabels = !showLabels }
                         } else null,
+                        settingsSelected = settingsPage != null,
                         onTerminal = {
+                            settingsPage = null
                             showSessions = false
                             state.focused?.let { views[it]?.requestFocus() }
                         },
                         onSessions = { showSessions = true },
+                        onSettings = { openSettings(SettingsPage.Main) },
                     )
                 }
 
-                Column(Modifier.weight(1f).fillMaxHeight()) {
-                    Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).then(chrome)) {
-                        WorkspaceToolbar(
-                            state = state,
-                            wide = layout.wide,
-                            splitAxes = layout.splitAxes,
-                            currentAxis = axis,
-                            activeStatus = activeStatus,
-                            workspace = workspace,
-                            onSessions = { showSessions = true },
-                            onKeyboard = { state.focused?.let { showKeyboard(it, keyboardKind) } },
-                            onChooseKeyboard = ::chooseKeyboard,
-                            onConfigureKeys = { showAccessorySettings = true },
-                        )
-                    }
-                    val paneArea = Modifier.weight(1f).fillMaxWidth()
-                        .then(if (splitVisible) Modifier else chrome)
-                        .padding(if (layout.wide) PaneMargin else 0.dp)
-                    when {
-                        focusedId == null -> Box(paneArea, contentAlignment = Alignment.Center) {
-                            FilledTonalButton(onClick = workspace::newSession) { Text("New session") }
-                        }
-                        visibleAxis != null -> TwoTerminalPanes(
-                            axis = visibleAxis,
-                            requestedFraction = state.fraction(visibleAxis),
-                            fold = if (visibleAxis == PaneAxis.SideBySide) vertical else horizontal,
-                            onResize = { adjust -> workspace.resizeSplit(visibleAxis, adjust) },
-                            modifier = paneArea,
-                            first = { Pane(checkNotNull(state.primary), it) },
-                            second = { Pane(checkNotNull(state.secondary), it) },
-                        )
-                        else -> Box(paneArea) { Pane(focusedId, Modifier.fillMaxSize()) }
-                    }
-                    if (activeTab != null && (customKeyboardVisible || !layout.wide || systemKeyboardVisible)) {
+                val page = settingsPage
+                if (page != null) {
+                    SettingsScreen(page, workspace, { settingsPage = it }, ::goBackFromSettings,
+                        Modifier.weight(1f).then(chrome))
+                } else {
+                    Column(Modifier.weight(1f).fillMaxHeight()) {
                         Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).then(chrome)) {
-                            val send: (TerminalInput) -> Unit = { input -> workspace.send(activeTab.id, input) }
-                            if (customKeyboardVisible) {
-                                key(activeTab.id) {
-                                    TerminalKeyboard(
-                                        accessories, active = true, keyHeight, send,
-                                        onSystemKeyboard = { chooseKeyboard(KeyboardKind.System) },
-                                        onHide = { keyboardOpen = false },
-                                        onConfigure = { showAccessorySettings = true },
-                                    )
+                            WorkspaceToolbar(
+                                state = state,
+                                wide = layout.wide,
+                                splitAxes = layout.splitAxes,
+                                currentAxis = axis,
+                                activeStatus = activeStatus,
+                                workspace = workspace,
+                                onSessions = { showSessions = true },
+                                onKeyboard = { state.focused?.let { showKeyboard(it, keyboardKind) } },
+                                onChooseKeyboard = ::chooseKeyboard,
+                                onSettings = { openSettings(SettingsPage.Main) },
+                                onConfigureKeys = { openSettings(SettingsPage.Shortcuts) },
+                            )
+                        }
+                        val paneArea = Modifier.weight(1f).fillMaxWidth()
+                            .then(if (splitVisible) Modifier else chrome)
+                            .padding(if (layout.wide) PaneMargin else 0.dp)
+                        when {
+                            focusedId == null -> Box(paneArea, contentAlignment = Alignment.Center) {
+                                FilledTonalButton(onClick = workspace::newSession) { Text("New session") }
+                            }
+                            visibleAxis != null -> TwoTerminalPanes(
+                                axis = visibleAxis,
+                                requestedFraction = state.fraction(visibleAxis),
+                                fold = if (visibleAxis == PaneAxis.SideBySide) vertical else horizontal,
+                                onResize = { adjust -> workspace.resizeSplit(visibleAxis, adjust) },
+                                modifier = paneArea,
+                                first = { Pane(checkNotNull(state.primary), it) },
+                                second = { Pane(checkNotNull(state.secondary), it) },
+                            )
+                            else -> Box(paneArea) { Pane(focusedId, Modifier.fillMaxSize()) }
+                        }
+                        if (activeTab != null && (customKeyboardVisible || !layout.wide || systemKeyboardVisible)) {
+                            Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).then(chrome)) {
+                                val send: (TerminalInput) -> Unit = { input -> workspace.send(activeTab.id, input) }
+                                if (customKeyboardVisible) {
+                                    key(activeTab.id) {
+                                        TerminalKeyboard(
+                                            accessories, active = true, keyHeight, send,
+                                            onSystemKeyboard = { chooseKeyboard(KeyboardKind.System) },
+                                            onHide = { keyboardOpen = false },
+                                            onConfigure = { openSettings(SettingsPage.Shortcuts) },
+                                        )
+                                    }
+                                } else {
+                                    AccessoryRow(accessories, activeStatus == SessionStatus.Active, send)
                                 }
-                            } else {
-                                AccessoryRow(accessories, activeStatus == SessionStatus.Active, send)
                             }
                         }
                     }
@@ -221,9 +249,6 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
     if (showSessions) {
         SessionDialog(state, workspace, dismiss = { showSessions = false })
     }
-    if (showAccessorySettings) {
-        AccessorySettings(accessories, workspace::setAccessory, onDismiss = { showAccessorySettings = false })
-    }
 }
 
 @Composable
@@ -232,6 +257,7 @@ private fun TerminalPane(
     title: String,
     focused: Boolean,
     framed: Boolean,
+    fontSize: Int,
     modifier: Modifier,
     workspace: TerminalWorkspace,
     onKeyboard: () -> Unit,
@@ -275,6 +301,7 @@ private fun TerminalPane(
             update = {
                 it.contentDescription = "Terminal screen, $title"
                 it.onKeyboardRequest = onKeyboard
+                it.setTerminalFontSize(fontSize)
                 it.active = state.status == SessionStatus.Active
                 it.selectedPane = focused
                 it.frame = state.frame

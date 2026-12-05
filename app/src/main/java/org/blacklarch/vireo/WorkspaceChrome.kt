@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -57,6 +58,7 @@ internal fun WorkspaceToolbar(
     onSessions: () -> Unit,
     onKeyboard: () -> Unit,
     onChooseKeyboard: (KeyboardKind) -> Unit,
+    onSettings: () -> Unit,
     onConfigureKeys: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -90,6 +92,10 @@ internal fun WorkspaceToolbar(
                     DropdownMenuItem(text = { Text("Sessions") }, onClick = {
                         navigationOpen = false
                         onSessions()
+                    })
+                    DropdownMenuItem(text = { Text("Settings") }, onClick = {
+                        navigationOpen = false
+                        onSettings()
                     })
                 }
             }
@@ -216,8 +222,10 @@ internal fun WorkspaceRail(
     modifier: Modifier,
     expanded: Boolean,
     onToggle: (() -> Unit)?,
+    settingsSelected: Boolean,
     onTerminal: () -> Unit,
     onSessions: () -> Unit,
+    onSettings: () -> Unit,
 ) {
     Column(
         modifier.background(MaterialTheme.colorScheme.surface).padding(horizontal = 8.dp, vertical = 4.dp),
@@ -238,8 +246,10 @@ internal fun WorkspaceRail(
             if (expanded) Text("Vireo", color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleMedium)
         }
-        RailItem(R.drawable.ic_terminal, "Terminal", expanded, selected = true, onTerminal)
+        RailItem(R.drawable.ic_terminal, "Terminal", expanded, selected = !settingsSelected, onTerminal)
         RailItem(R.drawable.ic_sessions, "Sessions", expanded, selected = false, onSessions)
+        Spacer(Modifier.weight(1f))
+        RailItem(R.drawable.ic_settings, "Settings", expanded, selected = settingsSelected, onSettings)
     }
 }
 
@@ -346,11 +356,11 @@ private fun StatusDot(status: SessionStatus?) {
 }
 
 @Composable
-private fun ToolbarIcon(icon: Int, label: String, onClick: () -> Unit) {
+internal fun ToolbarIcon(icon: Int, label: String, onClick: () -> Unit) {
     IconButton(onClick) { Glyph(icon, label, 22) }
 }
 
 @Composable
-private fun Glyph(icon: Int, label: String?, size: Int) {
+internal fun Glyph(icon: Int, label: String?, size: Int) {
     Icon(painterResource(icon), label, Modifier.size(size.dp))
 }
