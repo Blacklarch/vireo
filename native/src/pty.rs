@@ -13,6 +13,10 @@ impl Pty {
         self.child
     }
 
+    pub fn fd(&self) -> libc::c_int {
+        self.master.as_ref().unwrap().as_raw_fd()
+    }
+
     pub fn spawn(
         size: libc::winsize,
         home: &std::ffi::CStr,

@@ -55,6 +55,13 @@ enum Endpoint {
 }
 
 impl Endpoint {
+    fn fd(&self) -> c_int {
+        match self {
+            Self::Local(pty) => pty.fd(),
+            Self::Socket(socket) => socket.as_raw_fd(),
+        }
+    }
+
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Local(pty) => pty.read(buffer),
@@ -87,6 +94,17 @@ impl Endpoint {
 struct Session {
     endpoint: Endpoint,
     vt: Vt,
+    // An eventfd that lets other threads interrupt vireo_wait.
+    wake: OwnedFd,
+}
+
+fn new_wake() -> Result<OwnedFd, c_int> {
+    let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+    if fd < 0 {
+        Err(errno(io::Error::last_os_error()))
+    } else {
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
 }
 
 fn dimensions(cols: u16, rows: u16, width: u16, height: u16) -> libc::winsize {
@@ -116,6 +134,10 @@ unsafe extern "C" fn vireo_start(
         Ok(vt) => vt,
         Err(error) => return error,
     };
+    let wake = match new_wake() {
+        Ok(wake) => wake,
+        Err(error) => return error,
+    };
     let pty = match Pty::spawn(
         dimensions(cols, rows, width, height),
         unsafe { CStr::from_ptr(home) },
@@ -128,6 +150,7 @@ unsafe extern "C" fn vireo_start(
         *handle = Box::into_raw(Box::new(Session {
             endpoint: Endpoint::Local(pty),
             vt,
+            wake,
         }))
     };
     0
@@ -163,6 +186,10 @@ unsafe extern "C" fn vireo_start_socket(
         Ok(vt) => vt,
         Err(error) => return error,
     };
+    let wake = match new_wake() {
+        Ok(wake) => wake,
+        Err(error) => return error,
+    };
     let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
     if copy < 0 {
         return errno(io::Error::last_os_error());
@@ -175,6 +202,7 @@ unsafe extern "C" fn vireo_start_socket(
         *handle = Box::into_raw(Box::new(Session {
             endpoint: Endpoint::Socket(File::from(socket)),
             vt,
+            wake,
         }))
     };
     0
@@ -261,6 +289,43 @@ unsafe extern "C" fn vireo_pump(session: *mut Session) -> c_int {
         }
     }
     c_int::from(changed)
+}
+
+/// Blocks until the terminal has output to read, pending replies can be written, another
+/// thread calls vireo_wake, or timeout_ms passes. A negative timeout waits indefinitely.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn vireo_wait(session: *mut Session, timeout_ms: c_int) -> c_int {
+    let session = unsafe { &*session };
+    let writing = !unsafe { &*session.vt.output }.bytes.is_empty();
+    let mut fds = [
+        libc::pollfd {
+            fd: session.endpoint.fd(),
+            events: libc::POLLIN | if writing { libc::POLLOUT } else { 0 },
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: session.wake.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout_ms) };
+    if ready < 0 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == io::ErrorKind::Interrupted { 0 } else { errno(error) };
+    }
+    if fds[1].revents != 0 {
+        let mut count = 0u64;
+        unsafe { libc::read(session.wake.as_raw_fd(), ptr::addr_of_mut!(count).cast(), 8) };
+    }
+    ready
+}
+
+/// Interrupts vireo_wait. Safe to call from any thread while the session is open.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn vireo_wake(session: *const Session) {
+    let one = 1u64;
+    unsafe { libc::write((*session).wake.as_raw_fd(), ptr::addr_of!(one).cast(), 8) };
 }
 
 fn retryable(error: &io::Error) -> bool {

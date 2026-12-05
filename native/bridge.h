@@ -16,6 +16,8 @@ void vireo_send(Session *session, const uint8_t *data, size_t len);
 bool vireo_key(Session *session, int key, uint16_t modifiers);
 int vireo_resize(Session *session, uint16_t cols, uint16_t rows, uint16_t width, uint16_t height);
 int vireo_pump(Session *session);
+int vireo_wait(Session *session, int timeout_ms);
+void vireo_wake(Session *session);
 Vt *vireo_terminal(Session *session);
 int vireo_pid(Session *session);
 void vireo_close(Session *session);

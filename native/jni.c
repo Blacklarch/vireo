@@ -91,6 +91,19 @@ JNIEXPORT jint JNICALL JNI_METHOD(pump)(JNIEnv *env, jobject self, jlong handle)
     return result;
 }
 
+JNIEXPORT void JNICALL JNI_METHOD(waitForActivity)(JNIEnv *env, jobject self, jlong handle,
+                                                     jint timeout_ms) {
+    (void)self;
+    int result = vireo_wait(SESSION(handle), timeout_ms);
+    if (result < 0) fail(env, "Terminal I/O failed", -result);
+}
+
+JNIEXPORT void JNICALL JNI_METHOD(wake)(JNIEnv *env, jobject self, jlong handle) {
+    (void)env;
+    (void)self;
+    vireo_wake(SESSION(handle));
+}
+
 JNIEXPORT jintArray JNICALL JNI_METHOD(snapshot)(JNIEnv *env, jobject self, jlong handle) {
     (void)self;
     size_t len = 0;
