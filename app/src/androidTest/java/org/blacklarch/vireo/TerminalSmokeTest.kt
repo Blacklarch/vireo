@@ -26,8 +26,8 @@ class TerminalSmokeTest {
 
     @Test
     fun shellAndVtRoundTrip() {
-        val home = instrumentation.targetContext.filesDir.absolutePath
-        val handle = NativeTerminal.open(80, 24, 8, 16, (home + '\u0000').encodeToByteArray())
+        val home = (instrumentation.targetContext.filesDir.absolutePath + '\u0000').encodeToByteArray()
+        val handle = NativeTerminal.open(80, 24, 8, 16, home, home)
         var closed = false
         try {
             awaitFrame(handle) { it.hasShellPrompt() }
@@ -80,7 +80,7 @@ class TerminalSmokeTest {
     @Test
     fun selectionPreservesWrapsAndPasteUsesLiveTerminalMode() {
         val home = (instrumentation.targetContext.filesDir.absolutePath + '\u0000').encodeToByteArray()
-        val handle = NativeTerminal.open(24, 16, 8, 16, home)
+        val handle = NativeTerminal.open(24, 16, 8, 16, home, home)
         try {
             awaitFrame(handle) { it.hasShellPrompt() }
             val prefix = "12345678901234567890123"

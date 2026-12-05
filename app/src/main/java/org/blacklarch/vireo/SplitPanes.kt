@@ -49,6 +49,7 @@ internal fun TwoTerminalPanes(
     requestedFraction: Float,
     fold: FoldingFeature?,
     onResize: ((Float) -> Float) -> Unit,
+    onResizeFinished: () -> Unit,
     modifier: Modifier,
     first: @Composable (Modifier) -> Unit,
     second: @Composable (Modifier) -> Unit,
@@ -84,7 +85,11 @@ internal fun TwoTerminalPanes(
                     onDrag = { delta ->
                         onResize { current -> (current.coerceIn(limits) + delta / availablePx).coerceIn(limits) }
                     },
-                    onSet = { target -> onResize { target.coerceIn(limits) } },
+                    onSet = { target ->
+                        onResize { target.coerceIn(limits) }
+                        onResizeFinished()
+                    },
+                    onDragFinished = onResizeFinished,
                 )
             }
         }
@@ -113,6 +118,7 @@ private fun SplitHandle(
     modifier: Modifier,
     onDrag: (Float) -> Unit,
     onSet: (Float) -> Unit,
+    onDragFinished: () -> Unit,
 ) {
     val horizontal = orientation == Orientation.Horizontal
     val draggableState = rememberDraggableState(onDrag)
@@ -133,7 +139,7 @@ private fun SplitHandle(
             onSet(fraction + step)
             true
         }.onFocusChanged { focused = it.isFocused }.focusable()
-            .draggable(draggableState, orientation),
+            .draggable(draggableState, orientation, onDragStopped = { onDragFinished() }),
         contentAlignment = Alignment.Center,
     ) {
         Box(grip.background(

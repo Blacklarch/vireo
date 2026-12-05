@@ -19,7 +19,7 @@ import kotlinx.coroutines.selects.select
 internal object NativeTerminal {
     init { System.loadLibrary("vireo") }
 
-    external fun open(columns: Int, rows: Int, width: Int, height: Int, home: ByteArray): Long
+    external fun open(columns: Int, rows: Int, width: Int, height: Int, home: ByteArray, cwd: ByteArray): Long
     external fun write(handle: Long, bytes: ByteArray)
     external fun paste(handle: Long, bytes: ByteArray, confirmed: Boolean): Int
     external fun key(handle: Long, code: Int, modifiers: Int)
@@ -50,6 +50,7 @@ internal data class SessionState(
 internal class TerminalSession(
     val id: Int,
     private val home: ByteArray,
+    var startingDirectory: ByteArray,
     private val scope: CoroutineScope,
 ) {
     private val geometry = MutableStateFlow<Grid?>(null)
@@ -104,13 +105,14 @@ internal class TerminalSession(
         stateFlow.value = SessionState()
         inputWarningFlow.value = false
         dismissPaste()
+        val directory = startingDirectory
         worker = scope.launch(Dispatchers.IO) {
             var handle = 0L
             var frame: TerminalFrame? = null
             var error: String? = null
             try {
                 var grid = geometry.filterNotNull().first()
-                handle = NativeTerminal.open(grid.columns, grid.rows, grid.width, grid.height, home)
+                handle = NativeTerminal.open(grid.columns, grid.rows, grid.width, grid.height, home, directory)
                 frame = TerminalFrame.decode(NativeTerminal.snapshot(handle))
                 stateFlow.value = SessionState(SessionStatus.Active, frame)
                 var delayMs = 16L

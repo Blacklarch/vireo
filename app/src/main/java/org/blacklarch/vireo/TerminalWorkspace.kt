@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -31,7 +32,13 @@ internal data class WorkspaceState(
 }
 
 internal class TerminalWorkspace(application: Application) : AndroidViewModel(application) {
-    private val home = (application.filesDir.absolutePath + '\u0000').encodeToByteArray()
+    private val home = directoryBytes(application.filesDir.absolutePath)
+    private val store = ProjectStore(application)
+    private val projectsFlow = MutableStateFlow(store.read())
+    val projects = projectsFlow.asStateFlow()
+    private val activeProjectFlow = MutableStateFlow<String?>(null)
+    val activeProject = activeProjectFlow.asStateFlow()
+    private val runningProjects = mutableMapOf<String?, WorkspaceState>()
     private val preferences = application.getSharedPreferences("keyboard", Context.MODE_PRIVATE)
     private val defaultKeyboardKind = MutableStateFlow(
         if (preferences.getBoolean("system", false)) KeyboardKind.System else KeyboardKind.Vireo,
@@ -53,25 +60,107 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
 
     init { newSession() }
 
-    private fun newTab(): ShellTab {
-        val id = nextId++
-        return ShellTab(TerminalSession(id, home, viewModelScope), "Shell $id")
+    fun displayFolder(folder: String) = store.displayFolder(folder)
+
+    fun saveProject(projectId: String?, title: String, path: String, createFolder: Boolean): String? {
+        val name = title.trim().take(48)
+        if (name.isBlank()) return "Enter a workspace name."
+        val folder = store.resolveFolder(path, createFolder).getOrElse {
+            return it.message ?: "Could not open the starting folder."
+        }.path
+        if (projectId == null) {
+            val project = SavedProject(UUID.randomUUID().toString(), name, folder)
+            updateProjects(projectsFlow.value + project)
+            switchProject(project.id, restore(project))
+        } else {
+            updateProjects(projectsFlow.value.map {
+                if (it.id == projectId) it.copy(name = name, folder = folder) else it
+            })
+            val state = if (projectId == activeProjectFlow.value) workspace.value else runningProjects[projectId]
+            state?.tabs?.forEach { it.session.startingDirectory = directoryBytes(folder) }
+        }
+        return null
     }
+
+    fun openProject(id: String?): String? {
+        if (activeProjectFlow.value == id) return null
+        val project = projectsFlow.value.firstOrNull { it.id == id }
+        val next = runningProjects[id] ?: run {
+            if (project == null) return "Workspace is unavailable."
+            store.resolveFolder(project.folder).getOrElse { return it.message ?: "Could not open the starting folder." }
+            restore(project)
+        }
+        switchProject(id, next)
+        return null
+    }
+
+    private fun switchProject(id: String?, next: WorkspaceState) {
+        saveActiveLayout()
+        runningProjects[activeProjectFlow.value] = workspace.value
+        runningProjects.remove(id)
+        activeProjectFlow.value = id
+        workspace.value = next
+    }
+
+    private fun restore(project: SavedProject): WorkspaceState {
+        val layout = project.layout
+        val folder = directoryBytes(project.folder)
+        val tabs = layout.titles.map { newTab(it, folder) }
+        val primary = tabs.getOrNull(layout.primary)?.id ?: tabs.firstOrNull()?.id
+        val secondary = tabs.getOrNull(layout.secondary)?.id?.takeIf { it != primary }
+        val focus = tabs.getOrNull(layout.focused)?.id?.takeIf { it == primary || it == secondary } ?: primary
+        return WorkspaceState(tabs, primary, secondary, focus, layout.maximized && secondary != null,
+            layout.axis, layout.sideBySide, layout.stacked)
+    }
+
+    private fun updateProjects(next: List<SavedProject>) {
+        if (next == projectsFlow.value) return
+        store.write(next)
+        projectsFlow.value = next
+    }
+
+    fun saveActiveLayout() {
+        val id = activeProjectFlow.value ?: return
+        val current = workspace.value
+        val layout = SavedLayout(
+            current.tabs.map { it.title },
+            current.tabs.indexOfFirst { it.id == current.primary },
+            current.tabs.indexOfFirst { it.id == current.secondary },
+            current.tabs.indexOfFirst { it.id == current.focused },
+            current.splitAxis, current.sideBySideFraction, current.stackedFraction, current.maximized,
+        )
+        updateProjects(projectsFlow.value.map { if (it.id == id) it.copy(layout = layout) else it })
+    }
+
+    private fun updateState(next: WorkspaceState) {
+        workspace.value = next
+        saveActiveLayout()
+    }
+
+    private fun newTab(): ShellTab {
+        val titles = workspace.value.tabs.mapTo(mutableSetOf()) { it.title }
+        val title = generateSequence(1) { it + 1 }.map { "Shell $it" }.first { it !in titles }
+        val project = projectsFlow.value.firstOrNull { it.id == activeProjectFlow.value }
+        return newTab(title, project?.let { directoryBytes(it.folder) } ?: home)
+    }
+
+    private fun newTab(title: String, folder: ByteArray): ShellTab =
+        ShellTab(TerminalSession(nextId++, home, folder, viewModelScope), title)
 
     fun newSession() {
         val tab = newTab()
         val current = workspace.value
-        workspace.value = placeInFocusedPane(current.copy(tabs = current.tabs + tab), tab.id)
+        updateState(placeInFocusedPane(current.copy(tabs = current.tabs + tab), tab.id))
     }
 
     fun select(id: Int) {
         val current = workspace.value
         if (current.session(id) == null || id == current.focused) return
-        workspace.value = if (id == current.primary || id == current.secondary) {
+        updateState(if (id == current.primary || id == current.secondary) {
             current.copy(focused = id)
         } else {
             placeInFocusedPane(current, id)
-        }
+        })
     }
 
     private fun placeInFocusedPane(current: WorkspaceState, id: Int): WorkspaceState =
@@ -85,24 +174,24 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
         val current = workspace.value
         if (current.primary == null || current.secondary != null) return
         val tab = newTab()
-        workspace.value = current.copy(
+        updateState(current.copy(
             tabs = current.tabs + tab, secondary = tab.id, focused = tab.id, splitAxis = axis,
-        )
+        ))
     }
 
     fun showSinglePane() {
         val current = workspace.value
-        workspace.value = WorkspaceState(current.tabs, primary = current.focused)
+        updateState(current.copy(primary = current.focused, secondary = null, maximized = false))
     }
 
     fun toggleMaximized() {
         val current = workspace.value
-        if (current.secondary != null) workspace.value = current.copy(maximized = !current.maximized)
+        if (current.secondary != null) updateState(current.copy(maximized = !current.maximized))
     }
 
     fun changeAxis(axis: PaneAxis) {
         val current = workspace.value
-        if (current.secondary != null) workspace.value = current.copy(splitAxis = axis)
+        if (current.secondary != null) updateState(current.copy(splitAxis = axis))
     }
 
     fun resizeSplit(axis: PaneAxis, adjust: (Float) -> Float) {
@@ -141,9 +230,9 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
         val name = title.trim().take(32)
         if (name.isEmpty()) return
         val current = workspace.value
-        workspace.value = current.copy(tabs = current.tabs.map {
+        updateState(current.copy(tabs = current.tabs.map {
             if (it.id == id) it.copy(title = name) else it
-        })
+        }))
     }
 
     fun close(id: Int) {
@@ -151,15 +240,14 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
         val session = current.session(id) ?: return
         val index = current.tabs.indexOfFirst { it.id == id }
         val tabs = current.tabs.filterNot { it.id == id }
-        workspace.value = when (id) {
+        updateState(when (id) {
             current.primary, current.secondary -> {
                 val remainingPane = if (id == current.primary) current.secondary else current.primary
-                WorkspaceState(tabs, primary = remainingPane ?: tabs.getOrNull(
-                    index.coerceAtMost(tabs.lastIndex),
-                )?.id)
+                val primary = remainingPane ?: tabs.getOrNull(index.coerceAtMost(tabs.lastIndex))?.id
+                current.copy(tabs = tabs, primary = primary, secondary = null, focused = primary, maximized = false)
             }
             else -> current.copy(tabs = tabs)
-        }
+        })
         session.close()
     }
 
@@ -175,3 +263,5 @@ internal class TerminalWorkspace(application: Application) : AndroidViewModel(ap
         if (current.focused == id) current.session(id)?.send(input)
     }
 }
+
+private fun directoryBytes(path: String) = (path + '\u0000').encodeToByteArray()

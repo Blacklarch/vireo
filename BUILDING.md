@@ -62,6 +62,14 @@ Open **Settings** from the phone navigation menu or the tablet and foldable rail
 
 **Shortcut keys** controls the accessory row above either keyboard. The Ctrl and Alt modifiers are specific to Vireo’s keyboard. You can also open these controls directly through **Accessory keys** in terminal options. Font size, the default keyboard and shortcut selections survive app restarts.
 
+## Workspaces
+
+Open **Workspaces** from the phone navigation menu or the wide-window rail. Use **New workspace** to give the project a name and a starting folder. Enter `~/` for Vireo’s private home or an absolute path the app can access. The project form can create missing folders inside Vireo’s home. Android’s normal app directory permissions apply.
+
+New tabs and split panes start in the project folder and keep Vireo’s private directory as `$HOME`. Editing the folder changes where new and restarted shells begin. Switching between projects in the same app run keeps their shells alive. The scratch terminal remains available from the Workspaces toolbar.
+
+Vireo automatically saves each project’s tab names and order, focused tab, split direction, pane positions and divider sizes. Reopen the project after relaunch to start fresh shells in that layout. Shell processes, scrollback and environment variables live for the duration of the app process.
+
 ## Licensing
 
 Original Vireo code is GPL-3.0-only. The APK includes the project license and upstream native license notices in its assets. libghostty-vt is MIT-licensed and retains its upstream copyright and license.

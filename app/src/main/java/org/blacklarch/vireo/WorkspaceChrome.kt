@@ -54,8 +54,10 @@ internal fun WorkspaceToolbar(
     splitAxes: Set<PaneAxis>,
     currentAxis: PaneAxis?,
     activeStatus: SessionStatus?,
+    projectName: String?,
     workspace: TerminalWorkspace,
     onSessions: () -> Unit,
+    onWorkspaces: () -> Unit,
     onKeyboard: () -> Unit,
     onChooseKeyboard: (KeyboardKind) -> Unit,
     onPaste: () -> Unit,
@@ -69,6 +71,10 @@ internal fun WorkspaceToolbar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (wide) {
+            if (projectName != null) {
+                Text(projectName, Modifier.widthIn(max = 112.dp).padding(horizontal = 8.dp),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+            }
             val tabsScroll = rememberLazyListState()
             val focusedTab = state.tabs.indexOfFirst { it.id == state.focused }
             LaunchedEffect(focusedTab) {
@@ -90,6 +96,10 @@ internal fun WorkspaceToolbar(
                 ToolbarIcon(R.drawable.ic_menu, "Open navigation", onClick = { navigationOpen = true })
                 DropdownMenu(navigationOpen, onDismissRequest = { navigationOpen = false }) {
                     DropdownMenuItem(text = { Text("Terminal") }, onClick = { navigationOpen = false })
+                    DropdownMenuItem(text = { Text("Workspaces") }, onClick = {
+                        navigationOpen = false
+                        onWorkspaces()
+                    })
                     DropdownMenuItem(text = { Text("Sessions") }, onClick = {
                         navigationOpen = false
                         onSessions()
@@ -115,18 +125,20 @@ internal fun WorkspaceToolbar(
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
                             Glyph(R.drawable.ic_terminal, null, 17)
-                            Text(
-                                tab.title, Modifier.weight(1f, fill = false),
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
+                            Column(Modifier.weight(1f, fill = false)) {
+                                Text(tab.title, style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (projectName != null) Text(projectName, style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                             StatusDot(activeStatus)
                             Glyph(R.drawable.ic_down, "Choose session", 16)
                         }
                     }
                 } else {
                     Text(
-                        "Vireo", Modifier.padding(start = 8.dp),
+                        projectName ?: "Vireo", Modifier.padding(start = 8.dp),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.titleMedium,
                     )
@@ -228,8 +240,10 @@ internal fun WorkspaceRail(
     expanded: Boolean,
     onToggle: (() -> Unit)?,
     settingsSelected: Boolean,
+    workspacesSelected: Boolean,
     onTerminal: () -> Unit,
     onSessions: () -> Unit,
+    onWorkspaces: () -> Unit,
     onSettings: () -> Unit,
 ) {
     Column(
@@ -251,7 +265,9 @@ internal fun WorkspaceRail(
             if (expanded) Text("Vireo", color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleMedium)
         }
-        RailItem(R.drawable.ic_terminal, "Terminal", expanded, selected = !settingsSelected, onTerminal)
+        RailItem(R.drawable.ic_terminal, "Terminal", expanded,
+            selected = !settingsSelected && !workspacesSelected, onTerminal)
+        RailItem(R.drawable.ic_workspaces, "Workspaces", expanded, selected = workspacesSelected, onWorkspaces)
         RailItem(R.drawable.ic_sessions, "Sessions", expanded, selected = false, onSessions)
         Spacer(Modifier.weight(1f))
         RailItem(R.drawable.ic_settings, "Settings", expanded, selected = settingsSelected, onSettings)

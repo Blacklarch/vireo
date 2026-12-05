@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.os.Build
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.TypedValue
@@ -231,6 +232,165 @@ class AdaptiveTerminalTest {
                 val time = SystemClock.uptimeMillis()
                 terminal.dispatchKeyEvent(KeyEvent(time, time, KeyEvent.ACTION_DOWN, code, 0, modifiers))
             }
+        }
+    }
+
+    @Test
+    fun workspacesRestoreNamedTabsAndSplitLayoutsInTheirStartingFolder() {
+        val context = instrumentation.targetContext
+        val preferences = context.getSharedPreferences("projects", 0)
+        val initial = preferences.getString("items", null)
+        val tag = SystemClock.uptimeMillis().toString()
+        val projectName = "Project $tag"
+        val folderName = "workspace-test-$tag"
+        val wide = InstrumentationRegistry.getArguments().getString("verifyAdaptiveResize") == "true" &&
+            (Build.PRODUCT.contains("sdk") || Build.HARDWARE.startsWith("ranchu"))
+        val size = shell("wm size").lineSequence().firstOrNull { it.startsWith("Override size: ") }
+            ?.substringAfter(": ")
+        val density = shell("wm density").lineSequence().firstOrNull { it.startsWith("Override density: ") }
+            ?.substringAfter(": ")
+        try {
+            launch()
+            waitForShell("Shell 1")
+            openWorkspaces()
+            click("New workspace")
+            setField(0, projectName)
+            hideFormKeyboard()
+            setField(1, "~/$folderName")
+            hideFormKeyboard()
+            val createFolder = "Create folder inside Vireo home if needed"
+            click(createFolder)
+            await("The new folder checkbox could not be set") {
+                clickableControl(createFolder)?.isChecked == true
+            }
+            click("Create")
+            await("The workspace form did not close") { !hasControl("Starting folder") }
+            waitForShell("Shell 1")
+
+            fun verifyFolder(title: String) {
+                enter(title, "printf '\\n%s%s:%s:%s\\n' PRO J \"\$(basename \"\$PWD\")\" \"\$(basename \"\$HOME\")\"")
+                waitForText(title, "PROJ:$folderName:files")
+            }
+            verifyFolder("Shell 1")
+            enter("Shell 1", "export VIREO_WORKSPACE=kept")
+
+            openWorkspaces()
+            click("Open scratch terminal")
+            waitForShell("Shell 1")
+            enter("Shell 1", "printf '\\n%s%s:%s\\n' SCR ATCH \"\$(basename \"\$PWD\")\"")
+            waitForText("Shell 1", "SCRATCH:files")
+
+            openWorkspaces()
+            click(projectName)
+            waitForShell("Shell 1")
+            enter("Shell 1", "printf '\\n%s%s:%s\\n' ST ILL \"\$VIREO_WORKSPACE\"")
+            waitForText("Shell 1", "STILL:kept")
+            click("New session")
+            waitForShell("Shell 2")
+            verifyFolder("Shell 2")
+            click("Terminal options")
+            click("Manage sessions")
+            click("Rename Shell 2")
+            setField(0, "Build")
+            click("Save")
+            click("Done")
+            waitForShell("Build")
+
+            var divider = 0
+            var active = "Build"
+            if (wide) {
+                shell("wm density 240")
+                shell("wm size 1800x1300")
+                await("The tablet width did not expose Split pane") { hasControl("Split pane") }
+                click("Split pane")
+                // The restored project also retains its unfocused Build tab.
+                active = "Shell 2"
+                waitForShell(active)
+                click("Terminal options")
+                click("Stack panes")
+                await("Workspace panes were not stacked") {
+                    onMain {
+                        val upper = pane("Build")?.windowBounds()
+                        val lower = pane(active)?.windowBounds()
+                        upper != null && lower != null && upper.bottom < lower.top
+                    }
+                }
+                val original = onMain { checkNotNull(pane("Build")).height }
+                dragDivider(dx = 0, dy = 115)
+                await("The saved divider was not moved") { onMain { (pane("Build")?.height ?: 0) > original + 40 } }
+                divider = onMain { checkNotNull(pane("Build")).height }
+            }
+
+            finish()
+            launch()
+            waitForShell("Shell 1")
+            openWorkspaces()
+            click(projectName)
+            waitForShell(active)
+            verifyFolder(active)
+            if (wide) {
+                await("The stacked split and divider did not survive relaunch") {
+                    onMain {
+                        val upper = pane("Build")?.windowBounds()
+                        val lower = pane(active)?.windowBounds()
+                        upper != null && lower != null && upper.bottom < lower.top && abs(upper.height() - divider) <= 2
+                    }
+                }
+            }
+            click("Terminal options")
+            click("Manage sessions")
+            await("The restored tab names were missing") {
+                hasControl("Select Build") && hasControl("Select Shell 1")
+            }
+        } finally {
+            finish()
+            if (wide) {
+                shell("wm size ${size ?: "reset"}")
+                shell("wm density ${density ?: "reset"}")
+            }
+            val restore = preferences.edit()
+            if (initial == null) restore.remove("items") else restore.putString("items", initial)
+            restore.commit()
+            context.filesDir.resolve(folderName).deleteRecursively()
+        }
+    }
+
+    private fun openWorkspaces() {
+        if (hasControl("Open navigation")) click("Open navigation")
+        click("Workspaces")
+        await("Workspaces did not open") { hasControl("Search workspaces") }
+    }
+
+    private fun hideFormKeyboard() {
+        fun showing() = shell("dumpsys input_method").contains("mInputShown=true")
+        if (showing()) {
+            shell("input keyevent KEYCODE_BACK")
+            await("The form keyboard did not close") { !showing() }
+        }
+    }
+
+    private fun setField(index: Int, text: String) {
+        fun fields(node: AccessibilityNodeInfo?): List<AccessibilityNodeInfo> {
+            if (node == null) return emptyList()
+            if (node.isEditable) return listOf(node)
+            return (0 until node.childCount).flatMap { fields(node.getChild(it)) }
+        }
+        fun field() = fields(instrumentation.uiAutomation.rootInActiveWindow).getOrNull(index)
+        val bounds = Rect()
+        await("Could not locate field $index") {
+            val node = field()
+            node?.getBoundsInScreen(bounds)
+            node?.isVisibleToUser == true && !bounds.isEmpty
+        }
+        tap(bounds)
+        await("Could not fill field $index with $text") {
+            field()
+                ?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                }) == true
+        }
+        await({ "Field $index did not show $text. Current value: ${field()?.text}" }) {
+            field()?.text?.toString() == text
         }
     }
 
@@ -583,10 +743,14 @@ class AdaptiveTerminalTest {
 
     private fun hasControl(label: String) = matchingNode(instrumentation.uiAutomation.rootInActiveWindow, label) != null
 
-    private fun click(label: String) = await("Could not click $label") {
+    private fun clickableControl(label: String): AccessibilityNodeInfo? {
         var node = matchingNode(instrumentation.uiAutomation.rootInActiveWindow, label)
         while (node != null && !node.isClickable) node = node.parent
-        node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+        return node
+    }
+
+    private fun click(label: String) = await("Could not click $label") {
+        clickableControl(label)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
     }
 
     private fun matchingNode(node: AccessibilityNodeInfo?, label: String): AccessibilityNodeInfo? {

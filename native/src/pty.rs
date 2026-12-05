@@ -9,7 +9,11 @@ pub(super) struct Pty {
 }
 
 impl Pty {
-    pub fn spawn(size: libc::winsize, home: &std::ffi::CStr) -> io::Result<Self> {
+    pub fn spawn(
+        size: libc::winsize,
+        home: &std::ffi::CStr,
+        cwd: &std::ffi::CStr,
+    ) -> io::Result<Self> {
         // Prepare all memory before forking the Android runtime. The child only calls
         // async-signal-safe functions before exec, and the pipe reports exec errors.
         let home_env = [b"HOME=", home.to_bytes_with_nul()].concat();
@@ -36,7 +40,7 @@ impl Pty {
         if child == 0 {
             unsafe {
                 libc::close(pipe[0]);
-                if libc::chdir(home.as_ptr()) == 0 {
+                if libc::chdir(cwd.as_ptr()) == 0 {
                     libc::execve(args[0], args.as_ptr(), env.as_ptr());
                 }
                 let errno = *libc::__errno();

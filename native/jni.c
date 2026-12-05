@@ -17,12 +17,18 @@ static void fail(JNIEnv *env, const char *operation, int error) {
 }
 
 JNIEXPORT jlong JNICALL JNI_METHOD(open)(JNIEnv *env, jobject self, jint cols, jint rows,
-                                          jint width, jint height, jbyteArray home) {
+                                          jint width, jint height, jbyteArray home, jbyteArray cwd) {
     (void)self;
     jbyte *path = (*env)->GetByteArrayElements(env, home, NULL);
     if (!path) return 0;
+    jbyte *directory = (*env)->GetByteArrayElements(env, cwd, NULL);
+    if (!directory) {
+        (*env)->ReleaseByteArrayElements(env, home, path, JNI_ABORT);
+        return 0;
+    }
     Session *session = NULL;
-    int result = vireo_start(cols, rows, width, height, (const char *)path, &session);
+    int result = vireo_start(cols, rows, width, height, (const char *)path, (const char *)directory, &session);
+    (*env)->ReleaseByteArrayElements(env, cwd, directory, JNI_ABORT);
     (*env)->ReleaseByteArrayElements(env, home, path, JNI_ABORT);
     if (result < 0) fail(env, "Could not start the shell", -result);
     return (jlong)(intptr_t)session;

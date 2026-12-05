@@ -9,7 +9,7 @@ typedef struct Session Session;
 typedef struct Vt Vt;
 
 int vireo_start(uint16_t cols, uint16_t rows, uint16_t width, uint16_t height,
-                const char *home, Session **session);
+                const char *home, const char *cwd, Session **session);
 void vireo_send(Session *session, const uint8_t *data, size_t len);
 bool vireo_key(Session *session, int key, uint16_t modifiers);
 int vireo_resize(Session *session, uint16_t cols, uint16_t rows, uint16_t width, uint16_t height);

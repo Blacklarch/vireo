@@ -71,6 +71,7 @@ unsafe extern "C" fn vireo_start(
     width: u16,
     height: u16,
     home: *const c_char,
+    cwd: *const c_char,
     handle: *mut *mut Session,
 ) -> c_int {
     let output = Box::into_raw(Box::new(Output {
@@ -86,9 +87,11 @@ unsafe extern "C" fn vireo_start(
     if !unsafe { vireo_vt_resize(vt.terminal, cols, rows, width.into(), height.into()) } {
         return -libc::EIO;
     }
-    let pty = match Pty::spawn(dimensions(cols, rows, width, height), unsafe {
-        CStr::from_ptr(home)
-    }) {
+    let pty = match Pty::spawn(
+        dimensions(cols, rows, width, height),
+        unsafe { CStr::from_ptr(home) },
+        unsafe { CStr::from_ptr(cwd) },
+    ) {
         Ok(pty) => pty,
         Err(error) => return errno(error),
     };

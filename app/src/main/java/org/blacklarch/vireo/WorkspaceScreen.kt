@@ -54,6 +54,9 @@ import androidx.window.layout.FoldingFeature
 @Composable
 internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?) {
     val state by workspace.state.collectAsState()
+    val projects by workspace.projects.collectAsState()
+    val activeProject by workspace.activeProject.collectAsState()
+    val projectName = projects.firstOrNull { it.id == activeProject }?.name
     val keyboardKind by workspace.keyboard.collectAsState()
     val accessories by workspace.accessories.collectAsState()
     var keyboardOpen by rememberSaveable { mutableStateOf(false) }
@@ -61,6 +64,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
     var settingsPage by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     var settingsEntry by rememberSaveable { mutableStateOf(SettingsPage.Main) }
     var showSessions by rememberSaveable { mutableStateOf(false) }
+    var showProjects by rememberSaveable { mutableStateOf(false) }
     var showLabels by rememberSaveable { mutableStateOf(false) }
     var origin by remember { mutableStateOf(Offset.Zero) }
     val views = remember { mutableStateMapOf<Int, TerminalView>() }
@@ -69,7 +73,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
     val activeStatus = activeTab?.session?.state?.collectAsState()?.value?.status
     val systemKeyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val wantsVireoKeyboard = keyboardOpen && keyboardKind == KeyboardKind.Vireo &&
-        activeStatus == SessionStatus.Active && !showSessions && settingsPage == null
+        activeStatus == SessionStatus.Active && !showSessions && !showProjects && settingsPage == null
     val customKeyboardVisible = wantsVireoKeyboard && !systemKeyboardVisible
 
     LaunchedEffect(wantsVireoKeyboard, systemKeyboardVisible, focusedId) {
@@ -99,8 +103,16 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
     fun openSettings(page: SettingsPage) {
         keyboardOpen = false
         focusedId?.let { views[it]?.hideSystemKeyboard() }
+        showProjects = false
         settingsEntry = page
         settingsPage = page
+    }
+
+    fun openProjects() {
+        keyboardOpen = false
+        focusedId?.let { views[it]?.hideSystemKeyboard() }
+        settingsPage = null
+        showProjects = true
     }
 
     fun goBackFromSettings() {
@@ -113,6 +125,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
 
     BackHandler(enabled = customKeyboardVisible) { keyboardOpen = false }
     BackHandler(enabled = settingsPage != null) { goBackFromSettings() }
+    BackHandler(enabled = showProjects) { showProjects = false }
 
     CompositionLocalProvider(
         LocalLayoutDirection provides LayoutDirection.Ltr,
@@ -142,7 +155,9 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
             }
             val layout = TerminalLayout.measure(width, height, showLabels, gap, horizontalGap, keyboardHeight)
             val axis = layout.axis(state.splitAxis)
-            val visibleAxis = axis.takeIf { state.secondary != null && !state.maximized && settingsPage == null }
+            val visibleAxis = axis.takeIf {
+                state.secondary != null && !state.maximized && !showProjects && settingsPage == null
+            }
             val splitVisible = visibleAxis != null
             val singleAtHorizontalHinge = !splitVisible && horizontalGap != null
             val useUpperPanel = singleAtHorizontalHinge &&
@@ -176,18 +191,24 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                             { showLabels = !showLabels }
                         } else null,
                         settingsSelected = settingsPage != null,
+                        workspacesSelected = showProjects,
                         onTerminal = {
                             settingsPage = null
+                            showProjects = false
                             showSessions = false
                             state.focused?.let { views[it]?.requestFocus() }
                         },
-                        onSessions = { showSessions = true },
+                        onSessions = { showProjects = false; showSessions = true },
+                        onWorkspaces = ::openProjects,
                         onSettings = { openSettings(SettingsPage.Main) },
                     )
                 }
 
                 val page = settingsPage
-                if (page != null) {
+                if (showProjects) {
+                    ProjectsScreen(workspace, onTerminal = { showProjects = false }, onBack = { showProjects = false },
+                        modifier = Modifier.weight(1f).then(chrome))
+                } else if (page != null) {
                     SettingsScreen(page, workspace, { settingsPage = it }, ::goBackFromSettings,
                         Modifier.weight(1f).then(chrome))
                 } else {
@@ -199,8 +220,10 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                                 splitAxes = layout.splitAxes,
                                 currentAxis = axis,
                                 activeStatus = activeStatus,
+                                projectName = projectName,
                                 workspace = workspace,
                                 onSessions = { showSessions = true },
+                                onWorkspaces = ::openProjects,
                                 onKeyboard = { state.focused?.let { showKeyboard(it, keyboardKind) } },
                                 onChooseKeyboard = ::chooseKeyboard,
                                 onPaste = { focusedId?.let { views[it]?.pasteFromClipboard() } },
@@ -220,6 +243,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                                 requestedFraction = state.fraction(visibleAxis),
                                 fold = if (visibleAxis == PaneAxis.SideBySide) vertical else horizontal,
                                 onResize = { adjust -> workspace.resizeSplit(visibleAxis, adjust) },
+                                onResizeFinished = workspace::saveActiveLayout,
                                 modifier = paneArea,
                                 first = { Pane(checkNotNull(state.primary), it) },
                                 second = { Pane(checkNotNull(state.secondary), it) },
