@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.blacklarch.vireo
 
-import android.app.Application
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
 import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -45,14 +43,18 @@ internal data class SessionState(
     val error: String? = null,
 )
 
-internal class TerminalSession(application: Application) : AndroidViewModel(application) {
-    private val home = (application.filesDir.absolutePath + '\u0000').encodeToByteArray()
+internal class TerminalSession(
+    val id: Int,
+    private val home: ByteArray,
+    private val scope: CoroutineScope,
+) {
     private val geometry = MutableStateFlow<Grid?>(null)
     private val stateFlow = MutableStateFlow(SessionState())
     val state = stateFlow.asStateFlow()
     private val inputWarningFlow = MutableStateFlow(false)
     val inputWarning = inputWarningFlow.asStateFlow()
 
+    private var closed = false
     private var input = Channel<TerminalInput>(64)
     private var worker: Job? = null
 
@@ -63,7 +65,7 @@ internal class TerminalSession(application: Application) : AndroidViewModel(appl
     }
 
     fun send(event: TerminalInput) {
-        if (stateFlow.value.status != SessionStatus.Active) return
+        if (closed || stateFlow.value.status != SessionStatus.Active) return
         if (event is TerminalInput.Text && event.value.length > 16_384) {
             inputWarningFlow.value = true
         } else {
@@ -71,15 +73,22 @@ internal class TerminalSession(application: Application) : AndroidViewModel(appl
         }
     }
 
+    fun close() {
+        closed = true
+        worker?.cancel()
+        input.cancel()
+    }
+
     fun restart() {
-        if (worker?.isActive == true && stateFlow.value.status in
-            listOf(SessionStatus.Starting, SessionStatus.Active)) return
+        val status = stateFlow.value.status
+        if (closed || (worker?.isActive == true && (status == SessionStatus.Starting ||
+                status == SessionStatus.Active))) return
         input.cancel()
         val queue = Channel<TerminalInput>(64)
         input = queue
         stateFlow.value = SessionState()
         inputWarningFlow.value = false
-        worker = viewModelScope.launch(Dispatchers.IO) {
+        worker = scope.launch(Dispatchers.IO) {
             var handle = 0L
             var frame: TerminalFrame? = null
             var error: String? = null

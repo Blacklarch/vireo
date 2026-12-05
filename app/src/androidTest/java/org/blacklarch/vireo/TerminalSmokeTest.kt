@@ -88,22 +88,29 @@ class TerminalSmokeTest {
             await {
                 onMain {
                     candidate = findTerminal(activity.window.decorView)
-                    candidate?.let { it.active && it.frame?.hasShellPrompt() == true } == true
+                    candidate?.let {
+                        it.active && it.selectedPane && it.hasFocus() && it.hasWindowFocus() &&
+                            it.frame?.hasShellPrompt() == true
+                    } == true
                 }
             }
             val terminal = checkNotNull(candidate)
 
             instrumentation.runOnMainSync {
+                assertTrue(terminal.requestFocus())
                 val ime = terminal.onCreateInputConnection(EditorInfo())
                 ime.setComposingText("printf 'wrong", 1)
                 ime.setComposingText("printf '\\033[31m%s%s\\033[0m\\n' IM E", 1)
                 ime.finishComposingText()
-                assertTrue(terminal.requestFocus())
                 val enter = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)
                 assertTrue("Terminal handles a hardware Enter event", terminal.dispatchKeyEvent(enter))
             }
-            await(message = { "IME command did not reach the PTY or produce output" }) {
-                onMain { terminal.frame?.text()?.contains("IME") == true }
+            var output = ""
+            await(message = { "IME command did not reach the PTY or produce output. Screen: $output" }) {
+                onMain {
+                    output = terminal.frame?.text()?.trimEnd().orEmpty()
+                    output.contains("IME")
+                }
             }
             instrumentation.runOnMainSync {
                 val frame = checkNotNull(terminal.frame)

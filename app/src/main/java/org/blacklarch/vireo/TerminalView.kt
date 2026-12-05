@@ -24,7 +24,23 @@ import kotlin.math.min
 internal class TerminalView(context: Context) : View(context) {
     var onGrid: (Grid) -> Unit = {}
     var onInput: (TerminalInput) -> Unit = {}
+    var onPaneFocus: () -> Unit = {}
     var active = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+    var selectedPane = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value) {
+                deadKey = 0
+                inputConnectionGeneration++
+            }
+            invalidate()
+        }
     var frame: TerminalFrame? = null
         set(value) {
             if (field === value) return
@@ -41,11 +57,14 @@ internal class TerminalView(context: Context) : View(context) {
     private val cellWidth = ceil(paint.measureText("M")).toInt().coerceAtLeast(1)
     private val cellHeight = ceil(paint.fontSpacing).toInt().coerceAtLeast(1)
     private val baseline = -paint.fontMetrics.ascent
+    private var inputConnectionGeneration = 0
     private var deadKey = 0
     private var scrollDistance = 0f
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent): Boolean {
             scrollDistance = 0f
+            onPaneFocus()
+            requestFocus()
             return true
         }
 
@@ -98,7 +117,7 @@ internal class TerminalView(context: Context) : View(context) {
         }
 
         val cursorCell = frame.cells.getOrNull(frame.cursor)
-        val drawCursor = active && cursorCell != null
+        val drawCursor = active && selectedPane && cursorCell != null
         val cursorX = (frame.cursor % frame.columns * cellWidth).toFloat()
         val cursorY = (frame.cursor / frame.columns * cellHeight).toFloat()
         val cursorWidth = cellWidth * frame.cursorSpan
@@ -156,6 +175,7 @@ internal class TerminalView(context: Context) : View(context) {
 
     override fun performClick(): Boolean {
         super.performClick()
+        onPaneFocus()
         showKeyboard()
         return true
     }
@@ -174,7 +194,7 @@ internal class TerminalView(context: Context) : View(context) {
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         attrs.imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or
             EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-        return TerminalConnection()
+        return TerminalConnection(inputConnectionGeneration)
     }
 
     private fun sendText(text: String) {
@@ -220,7 +240,9 @@ internal class TerminalView(context: Context) : View(context) {
         return true
     }
 
-    private inner class TerminalConnection : BaseInputConnection(this@TerminalView, true) {
+    private inner class TerminalConnection(private val generation: Int) :
+        BaseInputConnection(this@TerminalView, true) {
+        private val current get() = selectedPane && isAttachedToWindow && generation == inputConnectionGeneration
         private val composingBuffer = Editable.Factory.getInstance().newEditable("").also {
             Selection.setSelection(it, 0)
         }
@@ -242,10 +264,11 @@ internal class TerminalView(context: Context) : View(context) {
             val text = composingBuffer.toString()
             composingBuffer.clear()
             Selection.setSelection(composingBuffer, 0)
-            sendText(text)
+            if (current) sendText(text)
         }
 
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            if (!current) return false
             if (composingBuffer.isNotEmpty()) return super.deleteSurroundingText(beforeLength, afterLength)
             repeat(beforeLength.coerceIn(0, 64)) { sendKey(KeyEvent.KEYCODE_DEL) }
             repeat(afterLength.coerceIn(0, 64)) { sendKey(KeyEvent.KEYCODE_FORWARD_DEL) }
@@ -258,6 +281,7 @@ internal class TerminalView(context: Context) : View(context) {
         }
 
         override fun performEditorAction(actionCode: Int): Boolean {
+            if (!current) return false
             finishComposingText()
             sendKey(KeyEvent.KEYCODE_ENTER)
             return true
