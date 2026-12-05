@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -24,9 +25,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -41,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 
@@ -106,20 +111,9 @@ private fun TerminalScreen(session: TerminalSession, accessories: List<Accessory
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            Box(Modifier.size(7.dp).clip(CircleShape).background(
-                if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-            ))
-            Text(
-                when (state.status) {
-                    SessionStatus.Starting -> "Starting"
-                    SessionStatus.Active -> "Local shell"
-                    SessionStatus.Ended -> "Shell ended"
-                    SessionStatus.Error -> "Shell unavailable"
-                },
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Box(Modifier.weight(1f)) {
+                SessionPill(state.status)
+            }
             when (state.status) {
                 SessionStatus.Active -> TextButton(onClick = { terminal?.showKeyboard() }) { Text("Keyboard") }
                 SessionStatus.Ended, SessionStatus.Error -> FilledTonalButton(onClick = session::restart) {
@@ -158,15 +152,65 @@ private fun TerminalScreen(session: TerminalSession, accessories: List<Accessory
         )
 
         if (accessories.isNotEmpty()) {
-            Row(
-                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
-                    .horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            AccessoryRow(accessories, active, session::send)
+        }
+    }
+}
+
+@Composable
+private fun SessionPill(status: SessionStatus) {
+    val active = status == SessionStatus.Active
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    ) {
+        Row(
+            Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Box(Modifier.size(6.dp).clip(CircleShape).background(
+                if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+            ))
+            Text(
+                when (status) {
+                    SessionStatus.Starting -> "Starting"
+                    SessionStatus.Active -> "Local shell"
+                    SessionStatus.Ended -> "Shell ended"
+                    SessionStatus.Error -> "Shell unavailable"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AccessoryRow(accessories: List<Accessory>, active: Boolean, send: (TerminalInput) -> Unit) {
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    Row(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+            .horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        accessories.forEach { accessory ->
+            Surface(
+                onClick = { send(accessory.input) },
+                enabled = active,
+                shape = RoundedCornerShape(10.dp),
+                color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = if (active) MaterialTheme.colorScheme.onSecondaryContainer
+                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
             ) {
-                accessories.forEach { accessory ->
-                    TextButton(enabled = active, onClick = { session.send(accessory.input) }) {
-                        Text(accessory.label)
-                    }
+                Box(
+                    Modifier.defaultMinSize(minWidth = 40.dp, minHeight = 34.dp).padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(accessory.label, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
