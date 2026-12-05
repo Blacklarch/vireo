@@ -62,9 +62,9 @@ internal fun SettingsScreen(
 ) {
     val focus = LocalFocusManager.current
     var query by rememberSaveable { mutableStateOf("") }
-    Column(modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(modifier.fillMaxSize()) {
         Row(
-            Modifier.widthIn(max = 600.dp).fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp),
+            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ToolbarIcon(R.drawable.ic_back, "Back", onBack)
@@ -72,7 +72,7 @@ internal fun SettingsScreen(
         }
         key(page) {
             Column(
-                Modifier.widthIn(max = 600.dp).fillMaxWidth().weight(1f)
+                Modifier.fillMaxWidth().weight(1f)
                     .verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {

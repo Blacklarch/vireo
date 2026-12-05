@@ -231,8 +231,11 @@ class AdaptiveTerminalTest {
             waitForShell("Shell 1")
             assertEquals(1, onMain { panes().size })
             assertTrue(hasControl("Terminal"))
+            val tabletPaneWidth = onMain { panes().single().width }
             click("Settings")
             await("The tablet rail did not open Settings") { hasControl("Search settings") }
+            assertTrue("The Settings card should fill the tablet content area",
+                keyBounds("Keyboard", clickableAncestor = true).width() >= tabletPaneWidth * 0.95f)
             click("Back")
             waitForShell("Shell 1")
             val hinge = onMain {
@@ -249,6 +252,14 @@ class AdaptiveTerminalTest {
                     panes().singleOrNull()?.let { !Rect.intersects(it.windowBounds(), hinge.bounds) } == true
                 }
             }
+            val foldPaneWidth = onMain { panes().single().width }
+            click("Settings")
+            await("The foldable rail did not open Settings") { hasControl("Search settings") }
+            val foldCard = keyBounds("Keyboard", clickableAncestor = true)
+            assertFalse("The Settings card should stay clear of the hinge", Rect.intersects(foldCard, hinge.bounds))
+            assertTrue("The Settings card should fill the usable foldable panel", foldCard.width() >= foldPaneWidth * 0.95f)
+            click("Back")
+            waitForShell("Shell 1")
             click("Split pane")
             waitForShell("Shell 2")
             await("The split did not lay out both panes around the hinge") {
@@ -438,10 +449,11 @@ class AdaptiveTerminalTest {
         SystemClock.sleep(200)
     }
 
-    private fun keyBounds(label: String): Rect {
+    private fun keyBounds(label: String, clickableAncestor: Boolean = false): Rect {
         val bounds = Rect()
         await({ "Could not locate $label. Current controls: ${visibleDescriptions()}" }) {
-            val node = matchingNode(instrumentation.uiAutomation.rootInActiveWindow, label)
+            var node = matchingNode(instrumentation.uiAutomation.rootInActiveWindow, label)
+            if (clickableAncestor) while (node != null && !node.isClickable) node = node.parent
             node?.getBoundsInScreen(bounds)
             node?.isVisibleToUser == true && !bounds.isEmpty
         }
