@@ -18,7 +18,10 @@ import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal enum class ThemeMode(val title: String) { System("Follow system"), Light("Light"), Dark("Dark") }
+internal enum class ThemeMode(val title: String, val supportsDynamic: Boolean = true) {
+    System("Follow system"), Light("Light"), Dark("Dark"),
+    Oled("OLED", supportsDynamic = false), Amoled("AMOLED", supportsDynamic = false),
+}
 
 /** Values match libghostty's GhosttyCursorStyle. */
 internal enum class CursorShape(val title: String, val native: Int) {
@@ -81,6 +84,7 @@ internal val VireoDarkColors = darkColorScheme(
     secondaryContainer = Color(0xFF322947),
     onSecondaryContainer = Color(0xFFE9DDFF),
     surface = Color(0xFF1D1926),
+    surfaceDim = Color(0xFF1D1926),
     onSurface = Color(0xFFE6E0F2),
     background = Color(0xFF121018),
     onBackground = Color(0xFFE6E0F2),
@@ -92,6 +96,7 @@ internal val VireoLightColors = lightColorScheme(
     secondaryContainer = Color(0xFFE8DEF8),
     onSecondaryContainer = Color(0xFF1D192B),
     surface = Color(0xFFF3EDF7),
+    surfaceDim = Color(0xFFF3EDF7),
     onSurface = Color(0xFF1D1B20),
     background = Color(0xFFFDF8FF),
     onBackground = Color(0xFF1D1B20),
@@ -99,7 +104,25 @@ internal val VireoLightColors = lightColorScheme(
     outlineVariant = Color(0xFFCAC4D0),
 )
 
-internal fun appColorScheme(context: Context, dark: Boolean, dynamic: Boolean): ColorScheme = when {
+private val VireoOledColors = VireoDarkColors.copy(
+    background = Color(0xFF09080C),
+    surface = Color(0xFF15131B),
+    surfaceDim = Color(0xFF15131B),
+    surfaceContainerLowest = Color(0xFF09080C),
+    surfaceContainerLow = Color(0xFF15131B),
+)
+
+private val VireoAmoledColors = VireoOledColors.copy(
+    background = Color.Black,
+    surface = Color(0xFF0E0C13),
+    surfaceDim = Color.Black,
+    surfaceContainerLowest = Color.Black,
+    surfaceContainerLow = Color(0xFF0E0C13),
+)
+
+internal fun appColorScheme(context: Context, mode: ThemeMode, dark: Boolean, dynamic: Boolean): ColorScheme = when {
+    mode == ThemeMode.Oled -> VireoOledColors
+    mode == ThemeMode.Amoled -> VireoAmoledColors
     dynamic && dark -> dynamicDarkColorScheme(context)
     dynamic -> dynamicLightColorScheme(context)
     dark -> VireoDarkColors

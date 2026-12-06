@@ -56,8 +56,9 @@ internal fun AppearanceSettings(appearance: Appearance) {
     SettingsCard {
         SwitchRow(
             "Material You colors",
-            "Use colors from your wallpaper instead of Vireo's lavender theme",
-            dynamic, appearance::setDynamic,
+            if (mode.supportsDynamic) "Use colors from your wallpaper instead of Vireo's lavender theme"
+            else "Available with Follow system, Light, and Dark",
+            dynamic && mode.supportsDynamic, appearance::setDynamic, enabled = mode.supportsDynamic,
         )
     }
 }
@@ -99,6 +100,23 @@ internal fun TerminalAppearanceSettings(appearance: Appearance) {
         }
     }
     ChoiceCard("Cursor", CursorShape.entries, cursor, { it.title }, appearance::setCursor)
+}
+
+@Composable
+internal fun ShellSettings(workspace: TerminalWorkspace) {
+    val kind by workspace.shellKind.collectAsState()
+    if (workspace.bashAvailable) {
+        ChoiceCard("Shell", ShellKind.entries, kind, { it.title }, workspace::setShell)
+    }
+    Text(
+        if (workspace.bashAvailable) {
+            "New and restarted sessions use this shell. In any session, enter sh for Android's shell or bash for Bash, and exit to return."
+        } else {
+            "This build of Vireo does not include Bash, so sessions use Android's shell."
+        },
+        Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable
@@ -195,9 +213,15 @@ private fun <T> ChoiceCard(title: String, options: List<T>, selected: T, label: 
 }
 
 @Composable
-private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun SwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+) {
     Row(
-        Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = onChange)
+        Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
             .heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -206,6 +230,6 @@ private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChang
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = null)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }

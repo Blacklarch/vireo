@@ -16,10 +16,25 @@ import java.util.Base64
 
 internal class UnverifiedHost(val fingerprint: String) : IOException("Verify the SSH host key before connecting.")
 
-internal class SshRequest(val profile: SshProfile, private val password: ByteArray) {
+internal sealed interface SshCredential {
+    fun clear()
+
+    class Password(val bytes: ByteArray) : SshCredential {
+        override fun clear() = bytes.fill(0)
+    }
+
+    class PrivateKey(val bytes: ByteArray, val passphrase: ByteArray?) : SshCredential {
+        override fun clear() {
+            bytes.fill(0)
+            passphrase?.fill(0)
+        }
+    }
+}
+
+internal class SshRequest(val profile: SshProfile, private val credential: SshCredential) {
     @Volatile private var fingerprint = profile.fingerprint
     fun trust(key: String) { fingerprint = key }
-    fun clearPassword() { password.fill(0) }
+    fun clearCredentials() = credential.clear()
 
     fun open(grid: Grid, socket: ParcelFileDescriptor): SshShell {
         val keys = PinnedHostKey(fingerprint)
@@ -29,12 +44,24 @@ internal class SshRequest(val profile: SshProfile, private val password: ByteArr
         var source: Closeable? = null
         var destination: Closeable? = null
         var connected = false
+        var keyCopy: ByteArray? = null
+        var passphraseCopy: ByteArray? = null
         try {
             session.setConfig("StrictHostKeyChecking", "yes")
-            session.setConfig("PreferredAuthentications", "password")
             session.setServerAliveInterval(15_000)
             session.setServerAliveCountMax(2)
-            session.setPassword(password)
+            when (credential) {
+                is SshCredential.Password -> {
+                    session.setConfig("PreferredAuthentications", "password")
+                    session.setPassword(credential.bytes)
+                }
+                is SshCredential.PrivateKey -> {
+                    session.setConfig("PreferredAuthentications", "publickey")
+                    keyCopy = credential.bytes.copyOf()
+                    passphraseCopy = credential.passphrase?.copyOf()
+                    client.addIdentity("Selected private key", keyCopy, null, passphraseCopy)
+                }
+            }
             session.connect(12_000)
             val shell = session.openChannel("shell") as ChannelShell
             channel = shell
@@ -55,11 +82,19 @@ internal class SshRequest(val profile: SshProfile, private val password: ByteArr
                 if (fingerprint == null) throw UnverifiedHost(offered)
                 throw IOException("The SSH host key changed. Check the server fingerprint before reconnecting.")
             }
-            val message = if (failure.message?.startsWith("Auth fail") == true) "SSH authentication failed."
-                else failure.message ?: "Could not connect to the SSH host."
+            val message = when {
+                failure.message?.startsWith("Auth fail") == true -> "SSH authentication failed."
+                credential is SshCredential.PrivateKey && keys.received == null &&
+                    failure.message?.contains("privatekey", ignoreCase = true) == true ->
+                    "Vireo could not read this SSH private key. Check the file and passphrase."
+                else -> failure.message ?: "Could not connect to the SSH host."
+            }
             throw IOException(message)
         } finally {
-            if (keys.received == null || fingerprint != null) clearPassword()
+            runCatching { client.removeAllIdentity() }
+            keyCopy?.fill(0)
+            passphraseCopy?.fill(0)
+            if (keys.received == null || fingerprint != null) clearCredentials()
             if (!connected) {
                 channel?.disconnect()
                 session.disconnect()

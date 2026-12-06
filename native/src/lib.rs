@@ -3,9 +3,9 @@ mod pty;
 
 use pty::Pty;
 use std::collections::VecDeque;
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::{ptr, slice};
 
@@ -120,16 +120,42 @@ fn errno(error: io::Error) -> c_int {
     -error.raw_os_error().unwrap_or(libc::EIO)
 }
 
+/// Splits NUL-terminated strings packed one after another, as Kotlin sends argument and
+/// environment lists.
+fn strings(packed: &[u8]) -> Result<Vec<CString>, c_int> {
+    if packed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(body) = packed.strip_suffix(&[0]) else {
+        return Err(-libc::EINVAL);
+    };
+    body.split(|&byte| byte == 0)
+        .map(|entry| CString::new(entry).map_err(|_| -libc::EINVAL))
+        .collect()
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn vireo_start(
     cols: u16,
     rows: u16,
     width: u16,
     height: u16,
-    home: *const c_char,
+    program: *const c_char,
+    args: *const u8,
+    args_len: usize,
+    env: *const u8,
+    env_len: usize,
     cwd: *const c_char,
     handle: *mut *mut Session,
 ) -> c_int {
+    let args = match strings(unsafe { slice::from_raw_parts(args, args_len) }) {
+        Ok(args) => args,
+        Err(error) => return error,
+    };
+    let env = match strings(unsafe { slice::from_raw_parts(env, env_len) }) {
+        Ok(env) => env,
+        Err(error) => return error,
+    };
     let vt = match new_vt(cols, rows, width, height) {
         Ok(vt) => vt,
         Err(error) => return error,
@@ -140,7 +166,9 @@ unsafe extern "C" fn vireo_start(
     };
     let pty = match Pty::spawn(
         dimensions(cols, rows, width, height),
-        unsafe { CStr::from_ptr(home) },
+        unsafe { CStr::from_ptr(program) },
+        &args,
+        &env,
         unsafe { CStr::from_ptr(cwd) },
     ) {
         Ok(pty) => pty,

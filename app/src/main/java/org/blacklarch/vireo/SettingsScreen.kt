@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.blacklarch.vireo
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,21 +27,27 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
@@ -50,7 +57,7 @@ import kotlin.math.roundToInt
 
 internal enum class SettingsPage(val title: String) {
     Main("Settings"), Appearance("Appearance"), Terminal("Terminal"), Keyboard("Keyboard"),
-    Shortcuts("Shortcut keys"), Sessions("Sessions"),
+    Shortcuts("Shortcut keys"), Sessions("Sessions"), About("About Vireo"),
 }
 
 private class SettingsEntry(
@@ -61,14 +68,16 @@ private class SettingsEntry(
 )
 
 private val settingsEntries = listOf(
-    SettingsEntry(SettingsPage.Appearance, R.drawable.ic_settings, "Light, dark, Material You",
-        "appearance theme light dark system material you dynamic colour color"),
-    SettingsEntry(SettingsPage.Terminal, R.drawable.ic_terminal, "Colors, font, size, cursor",
-        "terminal font size text typeface colour color scheme solarized cursor block bar underline"),
+    SettingsEntry(SettingsPage.Appearance, R.drawable.ic_settings, "Themes and Material You",
+        "appearance theme light dark oled amoled black system material you dynamic colour color"),
+    SettingsEntry(SettingsPage.Terminal, R.drawable.ic_terminal, "Shell, colors, font, size, cursor",
+        "terminal shell bash sh mksh android font size text typeface colour color scheme solarized cursor block bar underline"),
     SettingsEntry(SettingsPage.Keyboard, R.drawable.ic_keyboard, "Default keyboard and shortcut keys",
         "keyboard default vireo android system shortcut keys accessory"),
     SettingsEntry(SettingsPage.Sessions, R.drawable.ic_sessions, "Background sessions and restoring tabs",
         "sessions background notification keep running restore tabs persistence"),
+    SettingsEntry(SettingsPage.About, R.drawable.ic_info, "Version, license and open source notices",
+        "about version license licence open source notices gpl warranty source code privacy"),
 )
 
 @Composable
@@ -87,11 +96,12 @@ internal fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ToolbarIcon(R.drawable.ic_back, "Back", onBack)
-            Text(page.title, style = MaterialTheme.typography.titleLarge)
+            Text(page.title, Modifier.reveal(page, travel = 3.dp, duration = 160),
+                style = MaterialTheme.typography.titleLarge)
         }
         key(page) {
             Column(
-                Modifier.fillMaxWidth().weight(1f)
+                Modifier.fillMaxWidth().weight(1f).reveal(page)
                     .verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -133,6 +143,7 @@ internal fun SettingsScreen(
                     SettingsPage.Appearance -> AppearanceSettings(workspace.appearance)
                     SettingsPage.Sessions -> SessionSettings(workspace)
                     SettingsPage.Terminal -> {
+                        ShellSettings(workspace)
                         val size by workspace.terminalFontSize.collectAsState()
                         FontSizeCard(size, workspace::setTerminalFontSize)
                         TerminalAppearanceSettings(workspace.appearance)
@@ -148,6 +159,7 @@ internal fun SettingsScreen(
                         val selected by workspace.accessories.collectAsState()
                         ShortcutKeysCard(selected, workspace::setAccessory)
                     }
+                    SettingsPage.About -> AboutSettings()
                 }
             }
         }
@@ -191,13 +203,16 @@ private fun FontSizeCard(size: Int, onChange: (Int) -> Unit) {
                 Text("Font size", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 Text("$size sp", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
             }
-            Slider(
-                value = size.toFloat(),
-                onValueChange = { onChange(it.roundToInt()) },
-                valueRange = TerminalFontSizes.first.toFloat()..TerminalFontSizes.last.toFloat(),
-                steps = TerminalFontSizes.last - TerminalFontSizes.first - 1,
-                modifier = Modifier.semantics { contentDescription = "Terminal font size" },
-            )
+            val slider = remember {
+                SliderState(
+                    value = size.toFloat(),
+                    trackRange = TerminalFontSizes.first.toFloat()..TerminalFontSizes.last.toFloat(),
+                    steps = TerminalFontSizes.last - TerminalFontSizes.first - 1,
+                )
+            }
+            SideEffect { slider.value = size.toFloat() }
+            Slider(state = slider, onValueChange = { onChange(it.roundToInt()) },
+                modifier = Modifier.semantics { contentDescription = "Terminal font size" })
             TerminalPreview(size)
         }
     }
@@ -255,6 +270,84 @@ private fun ShortcutKeysCard(selected: List<AccessoryKey>, onChange: (AccessoryK
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(checked = key in selected, onCheckedChange = null)
+                }
+            }
+        }
+    }
+}
+
+/** A component shipped in the APK and the license files for it under `assets/licenses`. */
+private class Notice(val name: String, val license: String, val files: List<String>)
+
+private val notices = listOf(
+    Notice("Vireo", "GPL-3.0-only", listOf("LICENSE")),
+    Notice("Loam", "GPL-3.0-only", listOf("LICENSE")),
+    Notice("GNU Bash 5.3 and Readline", "GPL-3.0-or-later", listOf("LICENSE")),
+    Notice("ncurses", "X11", listOf("ncurses-X11.txt")),
+    Notice("libghostty-vt", "MIT", listOf("ghostty-MIT.txt")),
+    Notice("Highway", "Apache-2.0 or BSD-3-Clause", listOf("highway-LICENSE.txt", "highway-BSD3.txt")),
+    Notice("simdutf", "Apache-2.0 or MIT", listOf("simdutf-Apache.txt", "simdutf-MIT.txt")),
+    Notice("uucode", "MIT", listOf("uucode-LICENSE.txt")),
+    Notice("Wuffs", "Apache-2.0 or MIT", listOf("wuffs-LICENSE.txt", "wuffs-Apache.txt", "wuffs-MIT.txt")),
+    Notice("Rust libc crate", "Apache-2.0 or MIT", listOf("libc-Apache.txt", "libc-MIT.txt")),
+    Notice("JSch, JZlib and jBCrypt", "BSD-3-Clause and ISC",
+        listOf("jsch/LICENSE.txt", "jsch/LICENSE.JZlib.txt", "jsch/LICENSE.jBCrypt.txt")),
+    Notice("AndroidX, Jetpack Compose and Kotlin", "Apache-2.0", listOf("androidx-kotlin-Apache.txt")),
+    Notice("Solarized color schemes", "MIT", listOf("solarized-MIT.txt")),
+)
+
+@Composable
+private fun AboutSettings() {
+    val context = LocalContext.current
+    val version = remember {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+    }
+    var expanded by rememberSaveable { mutableStateOf<String?>(null) }
+    Surface(Modifier.fillMaxWidth(), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surface) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Vireo $version", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Vireo is free software: you can redistribute it and modify it under the terms of the " +
+                    "GNU General Public License, version 3. It comes with ABSOLUTELY NO WARRANTY.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text("Source code: github.com/Blacklarch/vireo", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "Vireo has no accounts, analytics or crash reporting. Its data stays on this device and is " +
+                    "excluded from Android backup and device transfer.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+    Text("Open source licenses", Modifier.padding(start = 4.dp, top = 8.dp).semantics { heading() },
+        style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+    Surface(Modifier.fillMaxWidth(), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surface) {
+        Column {
+            notices.forEachIndexed { index, notice ->
+                if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                val open = expanded == notice.name
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClickLabel = if (open) "Hide license" else "Show license",
+                        role = Role.Button) { expanded = if (open) null else notice.name }
+                        .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(notice.name, style = MaterialTheme.typography.bodyLarge)
+                        Text(notice.license, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Glyph(R.drawable.ic_down, null, 20, Modifier.rotate(if (open) 180f else 0f))
+                }
+                if (open) {
+                    val text = remember(notice) {
+                        notice.files.joinToString("\n\n") { file ->
+                            context.assets.open("licenses/$file").bufferedReader().use { it.readText() }.trimEnd()
+                        }
+                    }
+                    Text(text, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                        fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp)
                 }
             }
         }

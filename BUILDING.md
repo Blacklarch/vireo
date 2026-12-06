@@ -1,6 +1,6 @@
 # Build and test Vireo
 
-Vireo runs on ARM64 Android 12 and newer and targets Android 16 (API 36). Tap a terminal to show the keyboard. By default this is Android's own keyboard with a row of terminal keys above it. Vireo's keyboard is an alternative, with Shift, symbols, long-press alternates, and one-shot Ctrl and Alt. Switch between them with **Use Vireo keyboard** and **Use system keyboard** in terminal options, or set the default in **Settings › Keyboard**. **Accessory keys** lets you choose which shortcuts appear. Vireo remembers the keyboard choice and shortcuts. Swipe down over the terminal to read earlier output. Enter `exit` to close the shell, then tap **Restart** to open a fresh one. The local shell runs as the ordinary app UID and starts in Vireo's private files directory. It keeps command history in `~/.config/vireo/history`.
+Vireo runs on ARM64 Android 12 and newer and targets Android 16 (API 36). Tap a terminal to show the keyboard. By default this is Android's own keyboard with a row of terminal keys above it. Vireo's keyboard is an alternative, with Shift, symbols, long-press alternates, and one-shot Ctrl and Alt. Switch between them with **Use Vireo keyboard** and **Use system keyboard** in terminal options, or set the default in **Settings › Keyboard**. **Accessory keys** lets you choose which shortcuts appear. Vireo remembers the keyboard choice and shortcuts. Swipe down over the terminal to read earlier output. Enter `exit` to close the shell, then tap **Restart** to open a fresh one. The local shell runs as the ordinary app UID and starts in Vireo's private files directory. Local sessions start Bash 5.3, which Vireo ships through Loam. Enter `sh` for Android's own shell and `exit` to return, or `bash` to start Bash from Android's shell. **Settings › Terminal › Shell** chooses which one new sessions start. Bash keeps history in `~/.config/vireo/bash_history` and Android's shell in `~/.config/vireo/history`. Both read Vireo's managed startup files in `~/.config/vireo` and then your own `~/.bashrc` or `~/.shrc`. Sessions run with `LANG=C.UTF-8`, `TMPDIR` set to the app's cache directory and `SSL_CERT_FILE` set to Loam's certificate bundle.
 
 On first launch, an optional welcome dialog asks which keyboard to use and whether to keep sessions running in the background. **Skip** keeps the defaults. Both choices can be changed later in Settings.
 
@@ -22,7 +22,17 @@ export RUSTUP_TOOLCHAIN=1.100.1
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
-The app APK is at `app/build/outputs/apk/debug/app-debug.apk`. The native build verifies the official libghostty-vt source and dependency archives, builds the ARM64 Android target, and links its static library into `libvireo.so`. The pin is [vt-1.0.2 at 573c4a2](https://github.com/ghostty-org/ghostty/commit/573c4a21e02311ae87844af26b6a7a179f82858e). For an offline build, point `GHOSTTY_DOWNLOADS` at a directory containing both official archives under their original names. Gradle and Cargo also need their cached dependencies.
+To include Bash, build Loam's tools from a [Loam](https://github.com/Blacklarch/loam) checkout and point `LOAM_TOOLS` (or the Gradle property `vireo.loamTools`) at the staged directory. Without it, the build works but local sessions use Android's shell and the Shell setting is unavailable.
+
+```sh
+(cd ../loam && sh tools/build-android-terminal-tools.sh && sh tools/stage-vireo-tools.sh target/vireo-tools)
+export LOAM_TOOLS="$PWD/../loam/target/vireo-tools"
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+```
+
+Gradle copies the staged `libloam_*.so` files into the APK as native libraries and packages them uncompressed, so Android extracts them as executables at install time. On first use, Vireo runs Loam to link them into `no_backup/loam/bin`. Android moves the app's files on every update, so Vireo relinks the tools in each new process.
+
+The app APK is at `app/build/outputs/apk/debug/vireo-arm64-debug-<commit>.apk`, named after the short commit hash, with `-dirty` added when the working tree has uncommitted changes. The native build verifies the official libghostty-vt source and dependency archives, builds the ARM64 Android target, and links its static library into `libvireo.so`. The pin is [vt-1.0.2 at 573c4a2](https://github.com/ghostty-org/ghostty/commit/573c4a21e02311ae87844af26b6a7a179f82858e). For an offline build, point `GHOSTTY_DOWNLOADS` at a directory containing both official archives under their original names. Gradle and Cargo also need their cached dependencies.
 
 ## Release builds
 
@@ -30,7 +40,7 @@ The app APK is at `app/build/outputs/apk/debug/app-debug.apk`. The native build 
 ./gradlew :app:assembleRelease
 ```
 
-The release build is minified and resource-shrunk with R8, using the rules in `app/proguard-rules.pro`. Without signing settings, Gradle writes an unsigned APK to `app/build/outputs/apk/release/app-release-unsigned.apk`, which is what CI builds.
+The release build is minified and resource-shrunk with R8, using the rules in `app/proguard-rules.pro`. Without signing settings, Gradle writes an unsigned APK to `app/build/outputs/apk/release/vireo-arm64-<version>-unsigned.apk`, which is what CI builds.
 
 To sign releases, create a key once and keep it outside the repository, with a backup. Every future update must be signed with the same key.
 
@@ -49,18 +59,17 @@ export VIREO_SIGNING_KEY_PASSWORD="$VIREO_SIGNING_STORE_PASSWORD"
 ./gradlew :app:assembleRelease
 ```
 
-With these set, `assembleRelease` writes a signed `app/build/outputs/apk/release/app-release.apk`. Key files (`*.jks`, `*.keystore`) are ignored by git. Debug builds add `-dev` to the version name.
+With these set, `assembleRelease` writes a signed `app/build/outputs/apk/release/vireo-arm64-<version>.apk`, for example `vireo-arm64-0.1.0.apk`. Key files (`*.jks`, `*.keystore`) are ignored by git. Debug builds add `-dev` to the version name.
 
 ## Device smoke tests
 
 Connect an ARM64 Android phone with USB debugging, or boot an ARM64 emulator, and run:
 
 ```sh
-adb install -r app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
-The tests mark the welcome dialog as seen before launching the app. The smoke suite checks the shell UID, PTY resize, VT color and graphemes, a VT reply round trip, Ctrl+C, process cleanup, Android input delivery and a Canvas pixel from shell output. CI assembles the debug, instrumentation and unsigned release APKs, runs lint, and checks 16 KB zip alignment. The device suite requires an Android target.
+The tests mark the welcome dialog as seen before launching the app. The smoke suite checks the round trip through both Android's shell and Bash (when the build includes it), the shell UID, PTY resize, VT color and graphemes, a VT reply round trip, Ctrl+C, process cleanup, Android input delivery and a Canvas pixel from shell output. CI assembles the debug, instrumentation and unsigned release APKs, runs lint, and checks 16 KB zip alignment. The device suite requires an Android target.
 
 ## Sessions and panes
 
@@ -75,6 +84,8 @@ The smoke suite covers live phone sessions, keyboard switching, terminal input, 
 ```sh
 ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.verifyAdaptiveResize=true
 ```
+
+Navigation, Settings pages, and folder changes use short transitions. The in-app keyboard and pane changes animate the rendered layer while the terminal receives the final viewport size immediately. Android’s animator scale controls the motion.
 
 Current rendering covers the visible grid, resolved colors, common text attributes and cursor shape. Advanced decorations are future work.
 
@@ -110,10 +121,11 @@ Choose **Paste** in terminal options to paste into the focused shell. On a physi
 
 Open **Settings** from the phone navigation menu or the tablet and foldable rail. Use the search field to find a setting by name.
 
-- **Appearance** chooses a light, dark or system-following theme. **Material You colors** uses colors from the wallpaper instead of Vireo's lavender theme. Dark lavender is the default.
-- **Terminal** sets the font size from 10 to 26 sp and updates the terminal grid and shell dimensions. It also chooses the color scheme, a font and the cursor shape (block, bar or underline). **Match app theme** follows the app's light or dark colors. Vireo dark, Vireo light, Solarized dark and Solarized light are fixed schemes. **Import font** copies a monospace `.ttf` or `.otf` file into Vireo's private storage. Vireo rejects proportional fonts and files over 32 MB.
+- **Appearance** chooses a light, dark, system-following, near-black OLED, or pure-black AMOLED theme. **Material You colors** uses wallpaper colors with the light, dark, and system-following themes. Dark lavender is the default.
+- **Terminal** sets the font size from 10 to 26 sp and updates the terminal grid and shell dimensions. It also chooses the shell for new sessions (Bash or Android's shell), the color scheme, a font and the cursor shape (block, bar or underline). **Match app theme** follows the app's light or dark colors. Vireo dark, Vireo light, Solarized dark and Solarized light are fixed schemes. **Import font** copies a monospace `.ttf` or `.otf` file into Vireo's private storage. Vireo rejects proportional fonts and files over 32 MB.
 - **Keyboard** sets the keyboard that opens when you tap the terminal. Quick switches in the terminal change the keyboard for the current app session.
 - **Sessions** controls background sessions and tab restore, described below.
+- **About Vireo** shows the version, the GPL-3.0 notice, a link to the source code and the license of every component in the APK.
 
 **Shortcut keys** controls the accessory row above either keyboard. The Ctrl and Alt modifiers are specific to Vireo's keyboard. You can also open these controls directly through **Accessory keys** in terminal options. All settings survive app restarts.
 
@@ -121,7 +133,7 @@ Open **Settings** from the phone navigation menu or the tablet and foldable rail
 
 With **Keep sessions running** on, leaving Vireo with Home or Back keeps the shells running. A low-priority notification shows how many sessions are open while Vireo is in the background. Tap it to return, or choose **Exit** to end every session. On Android 13 and newer, Vireo asks for notification permission. Without it the notification is hidden, but the service still runs. **Exit Vireo** in terminal options also ends all sessions and closes the app. With the setting off, Back ends the sessions as before.
 
-**Restore tabs** saves the open local tabs: their names, each shell's current folder, and the pane layout. If Android stops Vireo, or after a force stop or reinstall, the next launch reopens those tabs as fresh shells in the saved folders. Running programs, scrollback and environment variables are not restored, and SSH tabs must be reopened from Connections. Android can still stop a background service when memory is low.
+**Restore tabs** saves tab names, the pane layout, local working folders and SSH profile references. After Android stops Vireo, local tabs start fresh shells and SSH tabs reopen disconnected. Tap **Reconnect SSH** on a restored tab to connect in the same pane. Running programs, scrollback and environment variables last for the current process. Android can still stop a background service when memory is low.
 
 ## Workspaces
 
@@ -139,9 +151,9 @@ Tap **Open terminal here** to start a new tab in the displayed directory, or cho
 
 ## SSH connections
 
-Open **Connections** in the phone menu or the wide-window rail and save a hostname, port, username and display name. Tap a profile to enter its SSH password and open a remote shell tab. Vireo asks you to verify the server’s SHA-256 fingerprint on the first connection. A changed key blocks the connection. After verifying a planned key rotation, use **Forget saved host key** in the profile editor to start verification again.
+Open **Connections** in the phone menu or the wide-window rail and save a hostname, port, username and display name. Tap a profile and enter its password, or select **Use private key** and choose a key file. Enter the key passphrase if the file is encrypted. Vireo asks you to verify the server’s SHA-256 fingerprint on the first connection. A changed key blocks the connection. After verifying a planned key rotation, use **Forget saved host key** in the profile editor to start verification again.
 
-Profiles and trusted host keys are stored locally. Passwords are requested for each connection and held in memory for the connection attempt. This build supports password authentication and interactive SSH terminal sessions. Saved workspace layouts restore local tabs. Use Connections to open a fresh SSH tab after a restart.
+Profiles and trusted host keys are stored locally. Passwords, imported key contents and passphrases are held in memory for the connection attempt. Vireo asks for credentials again when you reconnect. Saved workspace layouts include disconnected SSH tabs so you can reconnect without rebuilding the layout.
 
 For the opt-in SSH instrumentation test, start the loopback fixture on the emulator host using Python with Paramiko installed.
 
@@ -157,6 +169,15 @@ In a second terminal, run on an Android emulator with the host fixture available
   -Pandroid.testInstrumentationRunnerArguments.sshFixturePassword=VireoFixture32
 ```
 
+For private-key coverage, generate a throwaway encrypted key and pass its public half to the fixture with
+`--authorized-key`. Stage the private half on the emulator, then add the runner arguments
+`sshFixtureKeyPath` and `sshFixtureKeyPassphrase`. The test verifies key authentication, clears the
+in-memory credentials, and reconnects a restored tab.
+
+## Privacy
+
+Vireo has no accounts, analytics, crash reporting or other network traffic of its own. The only connections it makes are the SSH connections you open. Its own code writes nothing to the system log. Shell history, SSH profiles, trusted host keys, workspaces and settings stay in Vireo's private storage, and its data extraction rules exclude all of it from cloud backup and device-to-device transfer. SSH passwords, private keys and passphrases are never saved by Vireo. The terminal asks the keyboard not to learn or suggest from what you type.
+
 ## Licensing
 
-Original Vireo code is GPL-3.0-only. The APK includes the project license and upstream native license notices in its assets. libghostty-vt is MIT-licensed and retains its upstream copyright and license. Vireo uses [JSch 2.28.4](https://github.com/mwiede/jsch/releases/tag/jsch-2.28.4) for SSH and includes its upstream BSD and ISC notices.
+Original Vireo code is GPL-3.0-only. The APK includes the project license and every upstream license notice in `assets/licenses`, and **Settings › About Vireo** shows them. AndroidX, Jetpack Compose and Kotlin are Apache-2.0. The Solarized color schemes use Ethan Schoonover's MIT-licensed palette. Loam is GPL-3.0-only. GNU Bash 5.3, with its bundled Readline, is GPL-3.0-or-later, and the ncurses library linked into it uses the X11 license. libghostty-vt is MIT-licensed and retains its upstream copyright and license. Vireo uses [JSch 2.28.4](https://github.com/mwiede/jsch/releases/tag/jsch-2.28.4) for SSH and includes its upstream BSD and ISC notices.

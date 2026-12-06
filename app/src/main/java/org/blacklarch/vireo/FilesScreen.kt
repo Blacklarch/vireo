@@ -140,9 +140,10 @@ internal fun FilesScreen(
             val shown = entries.orEmpty().filter {
                 (hidden || !it.name.startsWith('.')) && it.name.contains(query.trim(), ignoreCase = true)
             }
+            val folderMotion = Modifier.reveal(directory, travel = 6.dp)
             key(directory, query) {
                 LazyColumn(
-                    Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp),
+                    Modifier.fillMaxWidth().weight(1f).then(folderMotion).padding(horizontal = 16.dp),
                     contentPadding = PaddingValues(top = 10.dp, bottom = 88.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
