@@ -13,6 +13,123 @@ abstract class LoamToolLibraries extends Copy {
     abstract DirectoryProperty getLibraries()
 }
 
+/**
+ * Builds a feature split APK for each optional tool that Loam's stage script put under
+ * `splits/NAME`, signed with the app's own key, and a catalog of them that ships in the app.
+ * Android only installs a split with the same package, versionCode and signing key as the app,
+ * and the app checks each download against the SHA-256 in its catalog.
+ */
+abstract class LoamSplits extends DefaultTask {
+    @InputDirectory @Optional @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getStaged()
+    @Input abstract Property<String> getApplicationId()
+    @Input abstract Property<Integer> getVersionCode()
+    @Input abstract Property<String> getVersionName()
+    @Input abstract Property<String> getDownloadUrl()
+    @InputFile @PathSensitive(PathSensitivity.NONE) abstract RegularFileProperty getAapt2()
+    @InputFile @PathSensitive(PathSensitivity.NONE) abstract RegularFileProperty getAndroidJar()
+    @InputFile @Optional @PathSensitive(PathSensitivity.NONE) abstract RegularFileProperty getKeyStore()
+    @Input @Optional abstract Property<String> getKeyAlias()
+    // Passwords stay out of task inputs, so Gradle does not record them.
+    @Internal abstract Property<String> getStorePassword()
+    @Internal abstract Property<String> getKeyPassword()
+    @OutputDirectory abstract DirectoryProperty getApks()
+    @OutputDirectory abstract DirectoryProperty getAssets()
+    @javax.inject.Inject abstract org.gradle.process.ExecOperations getExecOperations()
+
+    @TaskAction
+    void build() {
+        def apkDir = apks.get().asFile
+        def assetDir = assets.get().asFile
+        [apkDir, assetDir].each { it.deleteDir(); it.mkdirs() }
+        def catalog = []
+        def root = staged.present ? new File(staged.get().asFile, 'splits') : null
+        def dirs = (root?.listFiles() ?: []).findAll { it.directory }.sort { it.name }
+        dirs.each { dir ->
+            def name = dir.name
+            if (!(name ==~ /[a-z][a-z0-9]*/)) throw new GradleException("Split name $name must be lowercase letters and digits")
+            def info = new groovy.json.JsonSlurper().parse(new File(dir, 'split.json'))
+            def manifest = new File(temporaryDir, "${name}.xml")
+            manifest.text = '<manifest xmlns:android="http://schemas.android.com/apk/res/android" ' +
+                "package=\"${applicationId.get()}\" split=\"${name}\" android:isFeatureSplit=\"true\" " +
+                "android:versionCode=\"${versionCode.get()}\" android:versionName=\"${versionName.get()}\">" +
+                '<application android:hasCode="false" android:extractNativeLibs="true" /></manifest>'
+            def linked = new File(temporaryDir, "${name}-linked.apk")
+            execOperations.exec {
+                commandLine aapt2.get().asFile, 'link', '-I', androidJar.get().asFile, '--manifest', manifest,
+                    '--min-sdk-version', '31', '--target-sdk-version', '36', '-o', linked
+            }
+            def licenseFiles = info.notices.collectMany { it.files }.unique()
+            def unsigned = new File(temporaryDir, "${name}-unsigned.apk")
+            new java.util.zip.ZipOutputStream(new FileOutputStream(unsigned)).withCloseable { zip ->
+                def add = { String path, Closure write ->
+                    def entry = new java.util.zip.ZipEntry(path)
+                    entry.time = 315532800000L // 1980-01-01, so the same inputs give the same APK
+                    zip.putNextEntry(entry)
+                    write()
+                    zip.closeEntry()
+                }
+                new java.util.zip.ZipFile(linked).withCloseable { source ->
+                    source.entries().toList().each { entry ->
+                        if (entry.method == java.util.zip.ZipEntry.STORED) {
+                            // Android requires resources.arsc uncompressed; apksig aligns it when signing.
+                            def bytes = source.getInputStream(entry).withCloseable { it.bytes }
+                            def stored = new java.util.zip.ZipEntry(entry.name)
+                            stored.method = java.util.zip.ZipEntry.STORED
+                            stored.time = 315532800000L
+                            stored.size = bytes.length
+                            stored.compressedSize = bytes.length
+                            def crc = new java.util.zip.CRC32()
+                            crc.update(bytes)
+                            stored.crc = crc.value
+                            zip.putNextEntry(stored)
+                            zip.write(bytes)
+                            zip.closeEntry()
+                        } else {
+                            add(entry.name) { source.getInputStream(entry).withCloseable { zip << it } }
+                        }
+                    }
+                }
+                dir.listFiles().findAll { it.name ==~ /libloam_.+\.so/ }.sort { it.name }.each { library ->
+                    add("lib/arm64-v8a/${library.name}") { library.withInputStream { zip << it } }
+                }
+                licenseFiles.each { file ->
+                    add("licenses/${file}") { new File(dir, file).withInputStream { zip << it } }
+                }
+            }
+            def signed = keyStore.present
+            def apk = new File(apkDir, "vireo-arm64-${versionName.get()}-${name}${signed ? '' : '-unsigned'}.apk")
+            if (signed) {
+                def store = java.security.KeyStore.getInstance(keyStore.get().asFile, storePassword.get().toCharArray())
+                def key = store.getKey(keyAlias.get(), keyPassword.get().toCharArray())
+                def certificates = store.getCertificateChain(keyAlias.get()).toList()
+                def signer = new com.android.apksig.ApkSigner.SignerConfig.Builder('vireo', key, certificates).build()
+                new com.android.apksig.ApkSigner.Builder([signer]).setInputApk(unsigned).setOutputApk(apk)
+                    .setMinSdkVersion(31).setV1SigningEnabled(false).setV2SigningEnabled(true)
+                    .setV3SigningEnabled(true).build().sign()
+            } else {
+                java.nio.file.Files.copy(unsigned.toPath(), apk.toPath())
+            }
+            licenseFiles.each { file ->
+                def target = new File(assetDir, "licenses/tools/${name}/${file}")
+                target.parentFile.mkdirs()
+                target.bytes = new File(dir, file).bytes
+            }
+            catalog << [
+                name: name, title: info.title, summary: info.summary, tool: info.tool, version: info.version,
+                url: downloadUrl.get() + apk.name, size: apk.length(),
+                sha256: java.security.MessageDigest.getInstance('SHA-256').digest(apk.bytes).encodeHex().toString(),
+                notices: info.notices.collect { notice ->
+                    [name: notice.name, license: notice.license, files: notice.files.collect { "tools/${name}/${it}" }]
+                },
+            ]
+        }
+        def catalogFile = new File(assetDir, 'loam/catalog.json')
+        catalogFile.parentFile.mkdirs()
+        catalogFile.text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson([splits: catalog])) + '\n'
+    }
+}
+
 abstract class ProjectLicenseAssets extends Copy {
     @OutputDirectory
     abstract DirectoryProperty getAssets()
@@ -28,6 +145,9 @@ def ghosttyPrefix = providers.environmentVariable('GHOSTTY_PREFIX')
 // executables from Loam's tools/stage-vireo-tools.sh. Without it, sessions use Android's shell.
 def loamTools = providers.gradleProperty('vireo.loamTools').orElse(providers.environmentVariable('LOAM_TOOLS'))
 def loamOutput = layout.buildDirectory.dir('generated/loamTools')
+// Where the app downloads optional tool splits: by default, the GitHub release for this version.
+// Set vireo.loamSplitsUrl or LOAM_SPLITS_URL to test with another server; it must end in a slash.
+def loamSplitsUrl = providers.gradleProperty('vireo.loamSplitsUrl').orElse(providers.environmentVariable('LOAM_SPLITS_URL'))
 
 // Release signing comes from outside the repository: Gradle properties (for example in
 // ~/.gradle/gradle.properties) or environment variables. Without them the release APK is unsigned.
@@ -138,6 +258,37 @@ androidComponents {
         variant.sources.jniLibs.addGeneratedSourceDirectory(buildNative) { it.libraries }
         variant.sources.jniLibs.addGeneratedSourceDirectory(copyLoamTools) { it.libraries }
         variant.sources.assets.addGeneratedSourceDirectory(copyProjectLicense) { it.assets }
+
+        def taskSuffix = variant.name.capitalize()
+        def splits = tasks.register("buildLoamSplits${taskSuffix}", LoamSplits) {
+            if (loamTools.isPresent()) staged.set(file(loamTools.get()))
+            applicationId.set(variant.applicationId)
+            versionCode.set(variant.outputs.first().versionCode)
+            versionName.set(variant.outputs.first().versionName)
+            downloadUrl.set(loamSplitsUrl.orElse(variant.outputs.first().versionName.map {
+                "https://github.com/Blacklarch/vireo/releases/download/v${it}/"
+            }))
+            aapt2.set(androidComponents.sdkComponents.sdkDirectory.map { it.file("build-tools/${android.buildToolsVersion}/aapt2") })
+            androidJar.set(androidComponents.sdkComponents.bootClasspath.map { it.first() })
+            if (variant.buildType == 'debug') {
+                def debug = android.signingConfigs.getByName('debug')
+                keyStore.set(debug.storeFile)
+                keyAlias.set(debug.keyAlias)
+                storePassword.set(debug.storePassword)
+                keyPassword.set(debug.keyPassword)
+            } else if (releaseStore.isPresent()) {
+                keyStore.set(file(releaseStore.get()))
+                keyAlias.set(releaseKeyAlias)
+                storePassword.set(releaseStorePassword)
+                keyPassword.set(releaseKeyPassword)
+            }
+            apks.set(layout.buildDirectory.dir("outputs/loam-splits/${variant.name}"))
+            assets.set(layout.buildDirectory.dir("generated/loamCatalog/${variant.name}"))
+            // AGP creates the debug key on first use.
+            dependsOn(tasks.matching { it.name == "validateSigning${taskSuffix}" })
+        }
+        variant.sources.assets.addGeneratedSourceDirectory(splits) { it.assets }
+        tasks.matching { it.name == "assemble${taskSuffix}" }.configureEach { dependsOn(splits) }
     } as Action)
 }
 

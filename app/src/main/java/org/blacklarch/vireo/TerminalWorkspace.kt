@@ -37,12 +37,12 @@ internal data class WorkspaceState(
     fun session(id: Int?): TerminalSession? = tabs.firstOrNull { it.id == id }?.session
 }
 
-internal class TerminalWorkspace(application: Application, val appearance: Appearance) {
+internal class TerminalWorkspace(application: Application, val appearance: Appearance, loamTools: LoamTools) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val sshStore = SshStore(application)
     private val sshProfilesFlow = MutableStateFlow(sshStore.read())
     val sshProfiles = sshProfilesFlow.asStateFlow()
-    private val shells = LocalShells(application)
+    private val shells = LocalShells(application, loamTools)
     private val shellCommand = { shells.command(shellKindFlow.value) }
     private val homeFolder = application.filesDir.canonicalFile
     private val store = ProjectStore(application)

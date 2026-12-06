@@ -57,7 +57,7 @@ import kotlin.math.roundToInt
 
 internal enum class SettingsPage(val title: String) {
     Main("Settings"), Appearance("Appearance"), Terminal("Terminal"), Keyboard("Keyboard"),
-    Shortcuts("Shortcut keys"), Sessions("Sessions"), About("About Vireo"),
+    Shortcuts("Shortcut keys"), Sessions("Sessions"), Tools("Tools"), About("About Vireo"),
 }
 
 private class SettingsEntry(
@@ -76,6 +76,8 @@ private val settingsEntries = listOf(
         "keyboard default vireo android system shortcut keys accessory"),
     SettingsEntry(SettingsPage.Sessions, R.drawable.ic_sessions, "Background sessions and restoring tabs",
         "sessions background notification keep running restore tabs persistence"),
+    SettingsEntry(SettingsPage.Tools, R.drawable.ic_terminal, "Install less, OpenSSH and other tools",
+        "tools loam marketplace install remove less pager openssh ssh scp sftp ssh-keygen packages"),
     SettingsEntry(SettingsPage.About, R.drawable.ic_info, "Version, license and open source notices",
         "about version license licence open source notices gpl warranty source code privacy"),
 )
@@ -159,6 +161,7 @@ internal fun SettingsScreen(
                         val selected by workspace.accessories.collectAsState()
                         ShortcutKeysCard(selected, workspace::setAccessory)
                     }
+                    SettingsPage.Tools -> ToolsSettings(LocalContext.current.vireo.marketplace)
                     SettingsPage.About -> AboutSettings()
                 }
             }
@@ -302,6 +305,12 @@ private fun AboutSettings() {
     val version = remember {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
     }
+    // Optional tools are listed too, since this version offers to download them.
+    val allNotices = remember {
+        notices + context.vireo.marketplace.catalog.splits.flatMap { split ->
+            split.notices.map { Notice("${it.name} (optional tool)", it.license, it.files) }
+        }
+    }
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     Surface(Modifier.fillMaxWidth(), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -314,7 +323,8 @@ private fun AboutSettings() {
             Text("Source code: github.com/Blacklarch/vireo", style = MaterialTheme.typography.bodyMedium)
             Text(
                 "Vireo has no accounts, analytics or crash reporting. Its data stays on this device and is " +
-                    "excluded from Android backup and device transfer.",
+                    "excluded from Android backup and device transfer. Apart from what you run in a terminal, it " +
+                    "connects only to the SSH hosts you choose and, when you install a tool, to its download server.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -324,7 +334,7 @@ private fun AboutSettings() {
         style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
     Surface(Modifier.fillMaxWidth(), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surface) {
         Column {
-            notices.forEachIndexed { index, notice ->
+            allNotices.forEachIndexed { index, notice ->
                 if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                 val open = expanded == notice.name
                 Row(

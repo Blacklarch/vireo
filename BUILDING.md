@@ -22,10 +22,12 @@ export RUSTUP_TOOLCHAIN=1.100.1
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
-To include Bash, build Loam's tools from a [Loam](https://github.com/Blacklarch/loam) checkout and point `LOAM_TOOLS` (or the Gradle property `vireo.loamTools`) at the staged directory. Without it, the build works but local sessions use Android's shell and the Shell setting is unavailable.
+To include Bash and the optional tools, build Loam's tools from a [Loam](https://github.com/Blacklarch/loam) checkout and point `LOAM_TOOLS` (or the Gradle property `vireo.loamTools`) at the staged directory. Loam's README lists the source archives to download into `../loam-package-sources`. Without `LOAM_TOOLS`, the build works, but local sessions use Android's shell, the Shell setting is unavailable and Settings › Tools offers nothing.
 
 ```sh
-(cd ../loam && sh tools/build-android-terminal-tools.sh && sh tools/stage-vireo-tools.sh target/vireo-tools)
+(cd ../loam && sh tools/build-android-extra-tools.sh ../loam-package-sources \
+    && sh tools/build-android-terminal-tools.sh ../loam-package-sources \
+    && sh tools/stage-vireo-tools.sh target/vireo-tools ../loam-package-sources)
 export LOAM_TOOLS="$PWD/../loam/target/vireo-tools"
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
 ```
@@ -33,6 +35,28 @@ export LOAM_TOOLS="$PWD/../loam/target/vireo-tools"
 Gradle copies the staged `libloam_*.so` files into the APK as native libraries and packages them uncompressed, so Android extracts them as executables at install time. On first use, Vireo runs Loam to link them into `no_backup/loam/bin`. Android moves the app's files on every update, so Vireo relinks the tools in each new process.
 
 The app APK is at `app/build/outputs/apk/debug/vireo-arm64-debug-<commit>.apk`, named after the short commit hash, with `-dirty` added when the working tree has uncommitted changes. The native build verifies the official libghostty-vt source and dependency archives, builds the ARM64 Android target, and links its static library into `libvireo.so`. The pin is [vt-1.0.2 at 573c4a2](https://github.com/ghostty-org/ghostty/commit/573c4a21e02311ae87844af26b6a7a179f82858e). For an offline build, point `GHOSTTY_DOWNLOADS` at a directory containing both official archives under their original names. Gradle and Cargo also need their cached dependencies.
+
+## Optional tools
+
+**Settings › Tools** installs less and the OpenSSH client (ssh, scp, sftp, ssh-keygen, ssh-agent and ssh-add) into Vireo. Each tool is a feature split of Vireo itself, so Android extracts its executables next to Bash, and Loam links them into the same `bin` directory. Installed tools work at once in sessions that are already open.
+
+For each directory under `LOAM_TOOLS/splits`, Gradle builds `app/build/outputs/loam-splits/<variant>/vireo-arm64-<version>-<name>.apk`. It gives the split the app's package name and versionCode and signs it with the app's own key (the debug key, or the release key described below), because Android installs only splits that match. Gradle then writes a catalog into the APK's assets: each split's download URL, size and SHA-256, plus its license notices, which **About Vireo** also lists. Vireo downloads a split only when the user taps **Install**. It checks the size and SHA-256 against the catalog before handing the file to Android's package installer.
+
+Downloads come from the GitHub release for the app's version, `https://github.com/Blacklarch/vireo/releases/download/v<version>/`. Every release that ships the APK must also publish its signed split APKs there under the same names. A split only fits the build it was made with. To test against another server, set `LOAM_SPLITS_URL` (or `vireo.loamSplitsUrl`) to a URL ending in `/`. Debug builds allow plain HTTP to `10.0.2.2` and `localhost` only, so an emulator can fetch from a server on the build machine:
+
+```sh
+LOAM_SPLITS_URL=http://10.0.2.2:8765/ ./gradlew :app:assembleDebug
+(cd app/build/outputs/loam-splits/debug && python3 -m http.server 8765 --bind 127.0.0.1)
+```
+
+How it behaves:
+
+- Android asks the user to let Vireo install apps once, and to confirm every install and removal.
+- On Android 14 and newer, installing a tool keeps Vireo and its sessions running. Removing a tool, and every change on Android 12 and 13, restarts Vireo.
+- Installing a Vireo update with only the base APK drops installed tools. Vireo remembers what the user installed and asks them to install it again.
+- If Google Play Protect stops an install, Vireo shows that and does not work around it.
+
+Verified on ARM64 Android 12 and 16 emulators: granting the permission, installing less and OpenSSH, running them in an open Bash session (less paging and quitting, `ssh -V`, `ssh-keygen`, `scp`), cancelling and confirming removal, and the notice after a base-only update. Play Protect was off for most of these runs. On Android 12 with Play Protect's original settings, the first install showed Play Protect's "App scan recommended" dialog. Choosing **Don't install app** reached Vireo as a cancelled install. Vireo now reports that as a Play Protect stop, but that message has not been seen on a device yet. A second attempt installed with no Play Protect dialog. Behaviour on a phone signed in to Google is not tested.
 
 ## Release builds
 
@@ -59,7 +83,7 @@ export VIREO_SIGNING_KEY_PASSWORD="$VIREO_SIGNING_STORE_PASSWORD"
 ./gradlew :app:assembleRelease
 ```
 
-With these set, `assembleRelease` writes a signed `app/build/outputs/apk/release/vireo-arm64-<version>.apk`, for example `vireo-arm64-0.1.0.apk`. Key files (`*.jks`, `*.keystore`) are ignored by git. Debug builds add `-dev` to the version name.
+Gradle signs the optional tool splits with the same key. With these set, `assembleRelease` writes a signed `app/build/outputs/apk/release/vireo-arm64-<version>.apk`, for example `vireo-arm64-0.1.0.apk`. Key files (`*.jks`, `*.keystore`) are ignored by git. Debug builds add `-dev` to the version name.
 
 ## Device smoke tests
 
@@ -125,6 +149,7 @@ Open **Settings** from the phone navigation menu or the tablet and foldable rail
 - **Terminal** sets the font size from 10 to 26 sp and updates the terminal grid and shell dimensions. It also chooses the shell for new sessions (Bash or Android's shell), the color scheme, a font and the cursor shape (block, bar or underline). **Match app theme** follows the app's light or dark colors. Vireo dark, Vireo light, Solarized dark and Solarized light are fixed schemes. **Import font** copies a monospace `.ttf` or `.otf` file into Vireo's private storage. Vireo rejects proportional fonts and files over 32 MB.
 - **Keyboard** sets the keyboard that opens when you tap the terminal. Quick switches in the terminal change the keyboard for the current app session.
 - **Sessions** controls background sessions and tab restore, described below.
+- **Tools** installs and removes optional tools, described under Optional tools above.
 - **About Vireo** shows the version, the GPL-3.0 notice, a link to the source code and the license of every component in the APK.
 
 **Shortcut keys** controls the accessory row above either keyboard. The Ctrl and Alt modifiers are specific to Vireo's keyboard. You can also open these controls directly through **Accessory keys** in terminal options. All settings survive app restarts.
@@ -176,7 +201,7 @@ in-memory credentials, and reconnects a restored tab.
 
 ## Privacy
 
-Vireo has no accounts, analytics, crash reporting or other network traffic of its own. The only connections it makes are the SSH connections you open. Its own code writes nothing to the system log. Shell history, SSH profiles, trusted host keys, workspaces and settings stay in Vireo's private storage, and its data extraction rules exclude all of it from cloud backup and device-to-device transfer. SSH passwords, private keys and passphrases are never saved by Vireo. The terminal asks the keyboard not to learn or suggest from what you type.
+Vireo has no accounts, analytics, crash reporting or other network traffic of its own. The only connections it makes are the SSH connections you open and, when you install a tool from Settings › Tools, the download of that tool. Commands you run in a terminal make their own connections. Its own code writes nothing to the system log. Shell history, SSH profiles, trusted host keys, workspaces and settings stay in Vireo's private storage, and its data extraction rules exclude all of it from cloud backup and device-to-device transfer. SSH passwords, private keys and passphrases are never saved by Vireo. The terminal asks the keyboard not to learn or suggest from what you type.
 
 ## Licensing
 
