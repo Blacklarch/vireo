@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
+use std::ffi::{CStr, CString};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::ffi::{CStr, CString};
 use std::{fs::File, ptr, thread, time::Duration};
 
 pub(super) struct Pty {
