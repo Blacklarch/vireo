@@ -20,10 +20,9 @@ internal class ShellCommand(program: String, args: List<String>, env: List<Strin
     }
 }
 
-internal class LocalShells(context: Context) {
+internal class LocalShells(context: Context, val tools: LoamTools = LoamTools(context)) {
     private val home = context.filesDir.absolutePath
     private val temporary = context.cacheDir.absolutePath
-    val tools = LoamTools(context)
 
     /** Whether this build includes Bash. */
     val bashAvailable: Boolean = tools.bundledBash != null
