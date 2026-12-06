@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.blacklarch.vireo
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -293,7 +295,7 @@ internal fun WorkspaceRail(
     onSettings: () -> Unit,
 ) {
     Column(
-        modifier.background(MaterialTheme.colorScheme.surface).padding(horizontal = 8.dp, vertical = 4.dp),
+        modifier.background(MaterialTheme.colorScheme.surfaceDim).padding(horizontal = 8.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -339,11 +341,16 @@ internal fun VireoMark(size: Int = 48) {
 
 @Composable
 private fun RailItem(icon: Int, title: String, expanded: Boolean, selected: Boolean, onClick: () -> Unit) {
+    val background by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+        animationSpec = tween(170),
+        label = "Sidebar selection",
+    )
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+        color = background,
         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -445,6 +452,6 @@ internal fun ToolbarIcon(icon: Int, label: String, onClick: () -> Unit) {
 }
 
 @Composable
-internal fun Glyph(icon: Int, label: String?, size: Int) {
-    Icon(painterResource(icon), label, Modifier.size(size.dp))
+internal fun Glyph(icon: Int, label: String?, size: Int, modifier: Modifier = Modifier) {
+    Icon(painterResource(icon), label, modifier.size(size.dp))
 }

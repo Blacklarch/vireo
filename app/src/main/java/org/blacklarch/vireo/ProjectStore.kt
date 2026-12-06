@@ -25,6 +25,7 @@ internal data class SavedLayout(
     val stacked: Float = DefaultSplitFraction,
     val maximized: Boolean = false,
     val folders: List<String?> = emptyList(),
+    val sshProfiles: List<String?> = emptyList(),
 )
 
 internal class ProjectStore(context: Context) {
@@ -40,6 +41,7 @@ internal class ProjectStore(context: Context) {
                 val layout = item.getJSONObject("layout")
                 val titles = layout.getJSONArray("titles")
                 val folders = layout.optJSONArray("folders")
+                val sshProfiles = layout.optJSONArray("sshProfiles")
                 SavedProject(
                     item.getString("id"), item.getString("name"), item.getString("folder"),
                     SavedLayout(
@@ -54,6 +56,9 @@ internal class ProjectStore(context: Context) {
                         maximized = layout.optBoolean("maximized"),
                         folders = List(titles.length()) { tab ->
                             folders?.takeUnless { it.isNull(tab) }?.optString(tab)?.takeIf { it.isNotEmpty() }
+                        },
+                        sshProfiles = List(titles.length()) { tab ->
+                            sshProfiles?.takeUnless { it.isNull(tab) }?.optString(tab)?.takeIf { it.isNotEmpty() }
                         },
                     ),
                 )
@@ -71,7 +76,7 @@ internal class ProjectStore(context: Context) {
                     .put("secondary", layout.secondary).put("focused", layout.focused)
                     .put("axis", layout.axis.name).put("sideBySide", layout.sideBySide.toDouble())
                     .put("stacked", layout.stacked.toDouble()).put("maximized", layout.maximized)
-                    .put("folders", JSONArray(layout.folders))))
+                    .put("folders", JSONArray(layout.folders)).put("sshProfiles", JSONArray(layout.sshProfiles))))
         }
         preferences.edit().putString("items", items.toString()).apply()
     }

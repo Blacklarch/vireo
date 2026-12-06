@@ -18,7 +18,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
@@ -29,6 +28,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        setTransparentSystemBars(dark = true)
         workspace.start()
         val folds = WindowInfoTracker.getOrCreate(this).windowLayoutInfo(this).map { layout ->
             layout.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull { it.isSeparating }
@@ -91,19 +91,22 @@ private fun VireoTheme(workspace: TerminalWorkspace, content: @Composable () -> 
     val dark = when (mode) {
         ThemeMode.System -> isSystemInDarkTheme()
         ThemeMode.Light -> false
-        ThemeMode.Dark -> true
+        ThemeMode.Dark, ThemeMode.Oled, ThemeMode.Amoled -> true
     }
-    val colors = remember(dark, dynamic) { appColorScheme(context, dark, dynamic) }
+    val colors = remember(mode, dark, dynamic) { appColorScheme(context, mode, dark, dynamic) }
     val terminal = remember(scheme, colors) { scheme.resolve(colors) }
     LaunchedEffect(terminal) { workspace.terminalColors.value = terminal }
     LaunchedEffect(dark) {
-        val activity = context as? ComponentActivity ?: return@LaunchedEffect
-        val transparent = android.graphics.Color.TRANSPARENT
-        val bars = if (dark) SystemBarStyle.dark(transparent)
-            else SystemBarStyle.light(transparent, colors.onBackground.copy(alpha = 0.4f).toArgb())
-        activity.enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+        (context as? ComponentActivity)?.setTransparentSystemBars(dark)
     }
     CompositionLocalProvider(LocalTerminalColors provides terminal, LocalTerminalTypeface provides typeface) {
         MaterialTheme(colorScheme = colors, motionScheme = MotionScheme.expressive(), content = content)
     }
+}
+
+private fun ComponentActivity.setTransparentSystemBars(dark: Boolean) {
+    val transparent = android.graphics.Color.TRANSPARENT
+    val bars = if (dark) SystemBarStyle.dark(transparent) else SystemBarStyle.light(transparent, transparent)
+    enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+    window.isNavigationBarContrastEnforced = false
 }

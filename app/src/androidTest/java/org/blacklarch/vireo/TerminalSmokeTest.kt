@@ -25,9 +25,21 @@ class TerminalSmokeTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
     @Test
-    fun shellAndVtRoundTrip() {
+    fun shellAndVtRoundTrip() = roundTrip(ShellKind.Android)
+
+    /** The same checks in Bash, which Vireo ships through Loam. Skipped in builds without it. */
+    @Test
+    fun bashAndVtRoundTrip() {
+        val shells = LocalShells(instrumentation.targetContext)
+        org.junit.Assume.assumeTrue("This build does not include Bash", shells.bashAvailable)
+        roundTrip(ShellKind.Bash)
+    }
+
+    private fun roundTrip(kind: ShellKind) {
         val home = (instrumentation.targetContext.filesDir.absolutePath + '\u0000').encodeToByteArray()
-        val handle = NativeTerminal.open(80, 24, 8, 16, home, home)
+        writeShellRc(instrumentation.targetContext.filesDir)
+        val command = LocalShells(instrumentation.targetContext).command(kind)
+        val handle = NativeTerminal.open(80, 24, 8, 16, command, home)
         var closed = false
         try {
             awaitFrame(handle) { it.hasShellPrompt() }
@@ -80,7 +92,8 @@ class TerminalSmokeTest {
     @Test
     fun selectionPreservesWrapsAndPasteUsesLiveTerminalMode() {
         val home = (instrumentation.targetContext.filesDir.absolutePath + '\u0000').encodeToByteArray()
-        val handle = NativeTerminal.open(24, 16, 8, 16, home, home)
+        val command = LocalShells(instrumentation.targetContext).command(ShellKind.Android)
+        val handle = NativeTerminal.open(24, 16, 8, 16, command, home)
         try {
             awaitFrame(handle) { it.hasShellPrompt() }
             val prefix = "12345678901234567890123"
@@ -118,12 +131,13 @@ class TerminalSmokeTest {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
         try {
+            instrumentation.runOnMainSync { activity.vireo.workspace.chooseKeyboard(KeyboardKind.System) }
             var candidate: TerminalView? = null
             await {
                 onMain {
                     candidate = findTerminal(activity.window.decorView)
                     candidate?.let {
-                        it.active && it.selectedPane && it.hasFocus() && it.hasWindowFocus() &&
+                        it.active && it.selectedPane && it.systemKeyboardEnabled && it.hasFocus() && it.hasWindowFocus() &&
                             it.frame?.hasShellPrompt() == true
                     } == true
                 }
@@ -132,7 +146,7 @@ class TerminalSmokeTest {
 
             instrumentation.runOnMainSync {
                 assertTrue(terminal.requestFocus())
-                val ime = terminal.onCreateInputConnection(EditorInfo())
+                val ime = checkNotNull(terminal.onCreateInputConnection(EditorInfo()))
                 ime.setComposingText("printf 'wrong", 1)
                 ime.setComposingText("printf '\\033[31m%s%s\\033[0m\\n' IM E", 1)
                 ime.finishComposingText()

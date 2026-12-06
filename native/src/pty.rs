@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+use std::ffi::{CStr, CString};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::{fs::File, ptr, thread, time::Duration};
@@ -17,26 +18,30 @@ impl Pty {
         self.master.as_ref().unwrap().as_raw_fd()
     }
 
+    /// Starts `program` with `args` (including argv[0]) and exactly the environment `env` on a
+    /// new PTY, in `cwd`.
     pub fn spawn(
         size: libc::winsize,
-        home: &std::ffi::CStr,
-        cwd: &std::ffi::CStr,
+        program: &CStr,
+        args: &[CString],
+        env: &[CString],
+        cwd: &CStr,
     ) -> io::Result<Self> {
         // Prepare all memory before forking the Android runtime. The child only calls
         // async-signal-safe functions before exec, and the pipe reports exec errors.
-        let home_env = [b"HOME=", home.to_bytes_with_nul()].concat();
-        // mksh reads $ENV instead of /system/etc/mkshrc; Vireo's rc sets a short prompt.
-        let rc_env = [b"ENV=", home.to_bytes(), b"/.config/vireo/shellrc\0"].concat();
-        let args = [c"/system/bin/sh".as_ptr(), c"-i".as_ptr(), ptr::null()];
-        let env = [
-            c"PATH=/system/bin:/system/xbin".as_ptr(),
-            c"TERM=xterm-256color".as_ptr(),
-            c"COLORTERM=truecolor".as_ptr(),
-            c"PS1=vireo$ ".as_ptr(),
-            home_env.as_ptr().cast(),
-            rc_env.as_ptr().cast(),
-            ptr::null(),
-        ];
+        if args.is_empty() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let args: Vec<*const libc::c_char> = args
+            .iter()
+            .map(|arg| arg.as_ptr())
+            .chain([ptr::null()])
+            .collect();
+        let env: Vec<*const libc::c_char> = env
+            .iter()
+            .map(|entry| entry.as_ptr())
+            .chain([ptr::null()])
+            .collect();
         let mut pipe = [-1; 2];
         if unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) } < 0 {
             return Err(io::Error::last_os_error());
@@ -52,7 +57,7 @@ impl Pty {
             unsafe {
                 libc::close(pipe[0]);
                 if libc::chdir(cwd.as_ptr()) == 0 {
-                    libc::execve(args[0], args.as_ptr(), env.as_ptr());
+                    libc::execve(program.as_ptr(), args.as_ptr(), env.as_ptr());
                 }
                 let errno = *libc::__errno();
                 libc::write(pipe[1], (&raw const errno).cast(), size_of::<libc::c_int>());

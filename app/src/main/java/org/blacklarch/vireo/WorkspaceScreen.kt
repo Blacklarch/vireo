@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.blacklarch.vireo
 
+import android.graphics.Outline
+import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +39,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
@@ -68,6 +74,8 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
     val state by workspace.state.collectAsState()
     val projects by workspace.projects.collectAsState()
     val activeProject by workspace.activeProject.collectAsState()
+    val sshProfiles by workspace.sshProfiles.collectAsState()
+    var reconnectTab by remember { mutableStateOf<Int?>(null) }
     val projectName = projects.firstOrNull { it.id == activeProject }?.name
     val keyboardKind by workspace.keyboard.collectAsState()
     val accessories by workspace.accessories.collectAsState()
@@ -81,16 +89,24 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
     var origin by remember { mutableStateOf(Offset.Zero) }
     val views = remember { mutableStateMapOf<Int, TerminalView>() }
     val focusedId = state.focused
+    val focusedView = focusedId?.let { views[it] }
     val activeTab = state.tabs.firstOrNull { it.id == focusedId }
-    val activeStatus = activeTab?.session?.state?.collectAsState()?.value?.status
+    val activeSessionState = activeTab?.session?.state?.collectAsState()
+    // Terminal echo can publish a frame on every keypress. Only status changes affect the keyboard.
+    val activeStatus by remember(activeSessionState) {
+        derivedStateOf { activeSessionState?.value?.status }
+    }
     val systemKeyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val wantsVireoKeyboard = keyboardOpen && keyboardKind == KeyboardKind.Vireo &&
         activeStatus == SessionStatus.Active && !showSessions && libraryPage == null && settingsPage == null
     val customKeyboardVisible = wantsVireoKeyboard && !systemKeyboardVisible
+    val terminalPage = libraryPage == null && settingsPage == null
+    val chromeColor = MaterialTheme.colorScheme.surfaceDim
+    val windowColor = if (terminalPage) chromeColor else MaterialTheme.colorScheme.background
 
-    LaunchedEffect(wantsVireoKeyboard, systemKeyboardVisible, focusedId) {
+    LaunchedEffect(wantsVireoKeyboard, systemKeyboardVisible, focusedView) {
         if (wantsVireoKeyboard && systemKeyboardVisible) {
-            focusedId?.let { views[it]?.hideSystemKeyboard() }
+            focusedView?.hideSystemKeyboard()
         }
     }
 
@@ -98,11 +114,22 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
         when (kind) {
             KeyboardKind.Vireo -> {
                 keyboardOpen = true
-                views[id]?.post { views[id]?.hideSystemKeyboard() }
+                views[id]?.let {
+                    it.systemKeyboardEnabled = false
+                    it.hideSystemKeyboard()
+                }
             }
             KeyboardKind.System -> {
                 keyboardOpen = false
-                views[id]?.post { views[id]?.showKeyboard() }
+                views[id]?.post {
+                    // A queued show request must not reopen Android's keyboard after a mode change.
+                    if (workspace.keyboard.value == KeyboardKind.System && workspace.state.value.focused == id) {
+                        views[id]?.let {
+                            it.systemKeyboardEnabled = true
+                            it.showKeyboard()
+                        }
+                    }
+                }
             }
         }
     }
@@ -135,7 +162,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
         }
     }
 
-    BackHandler(enabled = customKeyboardVisible) { keyboardOpen = false }
+    BackHandler(enabled = wantsVireoKeyboard) { keyboardOpen = false }
     BackHandler(enabled = settingsPage != null) { goBackFromSettings() }
     BackHandler(enabled = libraryPage == LibraryPage.Workspaces || libraryPage == LibraryPage.Connections) {
         libraryPage = null
@@ -146,7 +173,7 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
         LocalContentColor provides MaterialTheme.colorScheme.onSurface,
     ) {
         BoxWithConstraints(
-            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+            Modifier.fillMaxSize().background(windowColor)
                 .windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
                 .onGloballyPositioned { origin = it.positionInWindow() },
         ) {
@@ -189,8 +216,12 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                 key(id) {
                     TerminalPane(
                         tab.session, tab.title, state.focused == id, layout.wide, fontSize, modifier, workspace,
+                        useSystemKeyboard = keyboardKind == KeyboardKind.System,
                         onKeyboard = { showKeyboard(id, keyboardKind) },
-                        onConnections = { openLibrary(LibraryPage.Connections) },
+                        onConnections = {
+                            val profile = sshProfiles.firstOrNull { it.id == tab.session.sshProfileId }
+                            if (profile == null) openLibrary(LibraryPage.Connections) else reconnectTab = id
+                        },
                         onAttach = { views[id] = it },
                         onDetach = { if (views[id] === it) views.remove(id) },
                     )
@@ -224,20 +255,22 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                 }
 
                 val page = settingsPage
+                val destination = Modifier.weight(1f).fillMaxHeight()
                 if (libraryPage == LibraryPage.Workspaces) {
                     ProjectsScreen(workspace, onTerminal = { libraryPage = null }, onBack = { libraryPage = null },
-                        modifier = Modifier.weight(1f).then(chrome))
+                        modifier = destination.reveal(LibraryPage.Workspaces).then(chrome))
                 } else if (libraryPage == LibraryPage.Files) {
                     FilesScreen(workspace, root = workspace.filesRoot(), rootLabel = projectName ?: "Vireo home",
-                        onExit = { libraryPage = null }, modifier = Modifier.weight(1f).then(chrome))
+                        onExit = { libraryPage = null }, modifier = destination.reveal(LibraryPage.Files).then(chrome))
                 } else if (libraryPage == LibraryPage.Connections) {
-                    ConnectionsScreen(workspace, onExit = { libraryPage = null }, modifier = Modifier.weight(1f).then(chrome))
+                    ConnectionsScreen(workspace, onExit = { libraryPage = null },
+                        modifier = destination.reveal(LibraryPage.Connections).then(chrome))
                 } else if (page != null) {
                     SettingsScreen(page, workspace, { settingsPage = it }, ::goBackFromSettings,
-                        Modifier.weight(1f).then(chrome))
+                        destination.reveal(SettingsPage.Main).then(chrome))
                 } else {
-                    Column(Modifier.weight(1f).fillMaxHeight()) {
-                        Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).then(chrome)) {
+                    Column(destination) {
+                        Box(Modifier.fillMaxWidth().then(chrome)) {
                             WorkspaceToolbar(
                                 state = state,
                                 wide = layout.wide,
@@ -260,7 +293,8 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                         }
                         val paneArea = Modifier.weight(1f).fillMaxWidth()
                             .then(if (splitVisible) Modifier else chrome)
-                            .padding(if (layout.wide) PaneMargin else 0.dp)
+                            .padding(PaneMargin)
+                            .reveal(visibleAxis ?: focusedId, travel = 3.dp, duration = 160)
                         when {
                             focusedId == null -> Box(paneArea, contentAlignment = Alignment.Center) {
                                 FilledTonalButton(onClick = workspace::newSession) { Text("New session") }
@@ -278,19 +312,21 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
                             else -> Box(paneArea) { Pane(focusedId, Modifier.fillMaxSize()) }
                         }
                         if (activeTab != null && (customKeyboardVisible || !layout.wide || systemKeyboardVisible)) {
-                            Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).then(chrome)) {
+                            Box(Modifier.fillMaxWidth().then(chrome)) {
                                 val send: (TerminalInput) -> Unit = { input ->
                                     views[activeTab.id]?.clearTextSelection()
                                     workspace.send(activeTab.id, input)
                                 }
                                 if (customKeyboardVisible) {
                                     key(activeTab.id) {
-                                        TerminalKeyboard(
-                                            accessories, active = true, keyboardMetrics, send,
-                                            onSystemKeyboard = { chooseKeyboard(KeyboardKind.System) },
-                                            onHide = { keyboardOpen = false },
-                                            onConfigure = { openSettings(SettingsPage.Shortcuts) },
-                                        )
+                                        Box(Modifier.reveal(activeTab.id, travel = 18.dp)) {
+                                            TerminalKeyboard(
+                                                accessories, active = true, keyboardMetrics, send,
+                                                onSystemKeyboard = { chooseKeyboard(KeyboardKind.System) },
+                                                onHide = { keyboardOpen = false },
+                                                onConfigure = { openSettings(SettingsPage.Shortcuts) },
+                                            )
+                                        }
                                     }
                                 } else {
                                     AccessoryRow(accessories, activeStatus == SessionStatus.Active, keyboardMetrics, send)
@@ -303,6 +339,15 @@ internal fun WorkspaceScreen(workspace: TerminalWorkspace, fold: FoldingFeature?
         }
     }
 
+    val reconnecting = state.tabs.firstOrNull { it.id == reconnectTab }
+    val reconnectProfile = sshProfiles.firstOrNull { it.id == reconnecting?.session?.sshProfileId }
+    if (reconnecting != null && reconnectProfile != null) {
+        SshAuthDialog(reconnectProfile, onClose = { reconnectTab = null }) { credential ->
+            val opened = workspace.connectSsh(reconnectProfile.id, credential, reconnecting.id)
+            if (opened) reconnectTab = null
+            opened
+        }
+    }
     if (showSessions) {
         SessionDialog(state, workspace, dismiss = { showSessions = false })
     }
@@ -317,6 +362,7 @@ private fun TerminalPane(
     fontSize: Int,
     modifier: Modifier,
     workspace: TerminalWorkspace,
+    useSystemKeyboard: Boolean,
     onKeyboard: () -> Unit,
     onConnections: () -> Unit,
     onAttach: (TerminalView) -> Unit,
@@ -327,13 +373,22 @@ private fun TerminalPane(
     val pendingPaste by session.pendingPaste.collectAsState()
     val insets = with(LocalDensity.current) { 12.dp.roundToPx() }
     var view by remember { mutableStateOf<TerminalView?>(null) }
-    val shape = RoundedCornerShape(12.dp)
-    val frame = if (framed) {
-        modifier.clip(shape).border(
-            1.dp, if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-            shape,
-        )
-    } else modifier
+    val radius = 16.dp
+    val radiusPx = with(LocalDensity.current) { radius.toPx() }
+    val shape = RoundedCornerShape(radius)
+    val border by animateColorAsState(
+        if (focused && framed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        animationSpec = tween(160),
+        label = "Pane focus",
+    )
+    val frame = modifier.clip(shape).border(1.dp, border, shape)
+    val outline = remember(radiusPx) {
+        object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+            }
+        }
+    }
 
     LaunchedEffect(focused, view) {
         if (focused) view?.requestFocus()
@@ -397,6 +452,8 @@ private fun TerminalPane(
             factory = { context ->
                 TerminalView(context).apply {
                     setPadding(insets, insets, insets, insets)
+                    clipToOutline = true
+                    systemKeyboardEnabled = useSystemKeyboard
                     onGrid = session::resize
                     onPaneFocus = { workspace.select(session.id) }
                     onInput = { workspace.send(session.id, it) }
@@ -410,8 +467,11 @@ private fun TerminalPane(
                 onDetach(it)
             },
             update = {
+                // Clip the native Canvas view as well as the Compose frame.
+                if (it.outlineProvider !== outline) it.outlineProvider = outline
                 it.contentDescription = "Terminal screen, $title"
                 it.onKeyboardRequest = onKeyboard
+                it.systemKeyboardEnabled = useSystemKeyboard
                 it.setTerminalTypeface(typeface)
                 it.setTerminalFontSize(fontSize)
                 it.active = state.status == SessionStatus.Active
@@ -440,8 +500,8 @@ private fun TerminalPane(
                     state.error ?: "Shell ended",
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                if (remote != null) {
-                    FilledTonalButton(onClick = onConnections) { Text("Connections") }
+                if (session.sshProfileId != null) {
+                    FilledTonalButton(onClick = onConnections) { Text("Reconnect SSH") }
                 } else {
                     FilledTonalButton(onClick = { workspace.select(session.id); session.restart() }) { Text("Restart") }
                 }

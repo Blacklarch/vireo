@@ -5,8 +5,12 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** One local tab as it was when Vireo last went to the background. */
-internal data class RestoredTab(val title: String, val folder: String?, val directory: String)
+internal data class RestoredTab(
+    val title: String,
+    val folder: String?,
+    val directory: String,
+    val sshProfileId: String? = null,
+)
 
 /**
  * Session metadata kept so tabs can reopen after Android stops Vireo. It holds tab names,
@@ -32,7 +36,8 @@ internal class SessionStore(context: Context) {
         val items = saved.getJSONArray("tabs")
         val tabs = List(items.length()) { index ->
             val tab = items.getJSONObject(index)
-            RestoredTab(tab.getString("title"), tab.optString("folder").ifEmpty { null }, tab.getString("directory"))
+            RestoredTab(tab.getString("title"), tab.optString("folder").ifEmpty { null }, tab.optString("directory"),
+                tab.optString("sshProfile").ifEmpty { null })
         }
         SessionSnapshot(
             saved.optString("project").ifEmpty { null }, tabs,
@@ -46,7 +51,8 @@ internal class SessionStore(context: Context) {
     fun write(snapshot: SessionSnapshot) {
         val tabs = JSONArray()
         snapshot.tabs.forEach {
-            tabs.put(JSONObject().put("title", it.title).put("folder", it.folder ?: "").put("directory", it.directory))
+            tabs.put(JSONObject().put("title", it.title).put("folder", it.folder ?: "").put("directory", it.directory)
+                .put("sshProfile", it.sshProfileId ?: ""))
         }
         val saved = JSONObject().put("project", snapshot.project ?: "").put("tabs", tabs)
             .put("primary", snapshot.primary).put("secondary", snapshot.secondary).put("focused", snapshot.focused)

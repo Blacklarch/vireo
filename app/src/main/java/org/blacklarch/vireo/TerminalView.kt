@@ -36,6 +36,15 @@ internal class TerminalView(context: Context) : View(context) {
     var onInput: (TerminalInput) -> Unit = {}
     var onPaneFocus: () -> Unit = {}
     var onKeyboardRequest: () -> Unit = {}
+    var systemKeyboardEnabled = false
+        set(value) {
+            if (field == value) return
+            field = value
+            inputConnectionGeneration++
+            if (hasFocus() && isAttachedToWindow) {
+                context.getSystemService(InputMethodManager::class.java).restartInput(this)
+            }
+        }
     var active = false
         set(value) {
             if (field == value) return
@@ -437,9 +446,15 @@ internal class TerminalView(context: Context) : View(context) {
     }
 
     fun showKeyboard() {
-        if (active) {
+        if (active && systemKeyboardEnabled) {
             requestFocus()
-            context.getSystemService(InputMethodManager::class.java).showSoftInput(this, 0)
+            // Turning the system keyboard on restarts input, and Android 12 drops a show request
+            // made before that restart finishes. Ask once the restart has run.
+            post {
+                if (!active || !systemKeyboardEnabled || !hasFocus()) return@post
+                ViewCompat.getWindowInsetsController(this)?.show(WindowInsetsCompat.Type.ime())
+                context.getSystemService(InputMethodManager::class.java).showSoftInput(this, 0)
+            }
         }
     }
 
@@ -448,9 +463,10 @@ internal class TerminalView(context: Context) : View(context) {
         context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(windowToken, 0)
     }
 
-    override fun onCheckIsTextEditor() = true
+    override fun onCheckIsTextEditor() = systemKeyboardEnabled
 
-    override fun onCreateInputConnection(attrs: EditorInfo): InputConnection {
+    override fun onCreateInputConnection(attrs: EditorInfo): InputConnection? {
+        if (!systemKeyboardEnabled) return null
         attrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         attrs.imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or

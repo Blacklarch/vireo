@@ -42,7 +42,8 @@ internal class TerminalWorkspace(application: Application, val appearance: Appea
     private val sshStore = SshStore(application)
     private val sshProfilesFlow = MutableStateFlow(sshStore.read())
     val sshProfiles = sshProfilesFlow.asStateFlow()
-    private val home = directoryBytes(application.filesDir.absolutePath)
+    private val shells = LocalShells(application)
+    private val shellCommand = { shells.command(shellKindFlow.value) }
     private val homeFolder = application.filesDir.canonicalFile
     private val store = ProjectStore(application)
     private val projectsFlow = MutableStateFlow(store.read())
@@ -68,6 +69,11 @@ internal class TerminalWorkspace(application: Application, val appearance: Appea
     private val restoreTabsFlow = MutableStateFlow(preferences.getBoolean("restoreTabs", true))
     val restoreTabs = restoreTabsFlow.asStateFlow()
     private val keepAliveFlow = MutableStateFlow(preferences.getBoolean("keepAlive", true))
+    /** Whether this build includes Bash; without it local sessions use Android's shell. */
+    val bashAvailable = shells.bashAvailable
+    private val shellKindFlow = MutableStateFlow(storedShell())
+    /** The shell new local sessions start. */
+    val shellKind = shellKindFlow.asStateFlow()
     val keepAlive = keepAliveFlow.asStateFlow()
     /** Resolved terminal colors; the UI resolves "Match app theme" against the current app colors. */
     val terminalColors = MutableStateFlow(TerminalScheme.VireoDark.resolve(VireoDarkColors))
@@ -92,6 +98,17 @@ internal class TerminalWorkspace(application: Application, val appearance: Appea
         }
     }
 
+    private fun storedShell() =
+        if (bashAvailable && preferences.getString("shell", null) != ShellKind.Android.name) ShellKind.Bash
+        else ShellKind.Android
+
+    /** Applies to sessions started or restarted from now on. */
+    fun setShell(kind: ShellKind) {
+        val stored = if (kind == ShellKind.Bash && !bashAvailable) ShellKind.Android else kind
+        shellKindFlow.value = stored
+        preferences.edit().putString("shell", stored.name).apply()
+    }
+
     private fun storedKeyboard() =
         if (preferences.getBoolean("system", true)) KeyboardKind.System else KeyboardKind.Vireo
 
@@ -108,6 +125,7 @@ internal class TerminalWorkspace(application: Application, val appearance: Appea
         fontSize.value = preferences.getInt("fontSize", DefaultTerminalFontSize).coerceIn(TerminalFontSizes)
         accessoryPreferences.value = AccessoryKey.entries.filter { preferences.getBoolean(it.name, it in defaultAccessories) }
         keepAliveFlow.value = preferences.getBoolean("keepAlive", true)
+        shellKindFlow.value = storedShell()
         restoreTabsFlow.value = preferences.getBoolean("restoreTabs", true)
         projectsFlow.value = store.read()
         sshProfilesFlow.value = sshStore.read()
@@ -132,7 +150,7 @@ internal class TerminalWorkspace(application: Application, val appearance: Appea
                 if (it.id == projectId) it.copy(name = name, folder = folder) else it
             })
             val state = if (projectId == activeProjectFlow.value) workspace.value else runningProjects[projectId]
-            state?.tabs?.filter { it.session.ssh == null }?.forEach {
+            state?.tabs?.filter { it.session.sshProfileId == null }?.forEach {
                 it.session.startingDirectory = tabDirectory(File(folder), it.folder)
             }
         }
@@ -162,7 +180,10 @@ internal class TerminalWorkspace(application: Application, val appearance: Appea
     private fun restore(project: SavedProject): WorkspaceState {
         val layout = project.layout
         val root = File(project.folder)
-        val tabs = layout.titles.mapIndexed { index, title -> newTab(title, root, layout.folders.getOrNull(index)) }
+        val tabs = layout.titles.mapIndexed { index, title ->
+            val profile = layout.sshProfiles.getOrNull(index)
+            if (profile != null) sshTab(title, profile) else newTab(title, root, layout.folders.getOrNull(index))
+        }
         val primary = tabs.getOrNull(layout.primary)?.id ?: tabs.firstOrNull()?.id
         val secondary = tabs.getOrNull(layout.secondary)?.id?.takeIf { it != primary }
         val focus = tabs.getOrNull(layout.focused)?.id?.takeIf { it == primary || it == secondary } ?: primary
@@ -179,23 +200,12 @@ internal class TerminalWorkspace(application: Application, val appearance: Appea
     fun saveActiveLayout() {
         val id = activeProjectFlow.value ?: return
         val current = workspace.value
-        val tabs = current.tabs.filter { it.session.ssh == null }
-        val previous = projectsFlow.value.firstOrNull { it.id == id }?.layout ?: return
-        fun localPosition(tabId: Int?, previousPosition: Int): Int {
-            if (current.session(tabId)?.ssh == null) return tabs.indexOfFirst { it.id == tabId }
-            val previousTitle = previous.titles.getOrNull(previousPosition) ?: return -1
-            return tabs.indexOfFirst { it.title == previousTitle && it.folder == previous.folders.getOrNull(previousPosition) }
-        }
-        val primary = localPosition(current.primary, previous.primary)
-        val secondary = localPosition(current.secondary, previous.secondary).takeUnless { it == primary } ?: -1
-        val focused = localPosition(current.focused, previous.focused)
+        val tabs = current.tabs
+        fun position(tabId: Int?) = tabs.indexOfFirst { it.id == tabId }
         val layout = SavedLayout(
-            tabs.map { it.title },
-            primary.takeIf { it >= 0 } ?: secondary.takeIf { it >= 0 } ?: 0,
-            secondary.takeIf { primary >= 0 } ?: -1,
-            focused,
+            tabs.map { it.title }, position(current.primary), position(current.secondary), position(current.focused),
             current.splitAxis, current.sideBySideFraction, current.stackedFraction, current.maximized,
-            tabs.map { it.folder },
+            tabs.map { it.folder }, tabs.map { it.session.sshProfileId },
         )
         updateProjects(projectsFlow.value.map { if (it.id == id) it.copy(layout = layout) else it })
     }
@@ -216,7 +226,7 @@ internal class TerminalWorkspace(application: Application, val appearance: Appea
     }
 
     private fun newTab(title: String, root: File, folder: String?): ShellTab =
-        ShellTab(TerminalSession(nextId++, home, tabDirectory(root, folder), scope, terminalColors, appearance.cursor), title, folder)
+        ShellTab(TerminalSession(nextId++, shellCommand, tabDirectory(root, folder), scope, terminalColors, appearance.cursor), title, folder)
 
     private fun tabDirectory(root: File, folder: String?): ByteArray? =
         if (folder == null) directoryBytes(root.path)
@@ -245,10 +255,29 @@ internal class TerminalWorkspace(application: Application, val appearance: Appea
         sshProfilesFlow.value = next
     }
 
-    fun connectSsh(id: String, password: String) {
-        val profile = sshProfilesFlow.value.firstOrNull { it.id == id } ?: return
-        val request = SshRequest(profile, password.encodeToByteArray())
-        appendTab(ShellTab(TerminalSession(nextId++, home, null, scope, terminalColors, appearance.cursor, request), profile.name))
+    private fun sshTab(title: String, profileId: String, request: SshRequest? = null): ShellTab =
+        ShellTab(TerminalSession(nextId++, shellCommand, null, scope, terminalColors, appearance.cursor, request, profileId), title)
+
+    fun connectSsh(id: String, credential: SshCredential, replaceTabId: Int? = null): Boolean {
+        val profile = sshProfilesFlow.value.firstOrNull { it.id == id }
+        val current = workspace.value
+        val previous = current.tabs.firstOrNull { it.id == replaceTabId && it.session.sshProfileId == id }
+        if (profile == null || (replaceTabId != null && previous == null)) {
+            credential.clear()
+            return false
+        }
+        val tab = sshTab(previous?.title ?: profile.name, id, SshRequest(profile, credential))
+        if (previous == null) {
+            appendTab(tab)
+        } else {
+            fun replace(value: Int?) = if (value == previous.id) tab.id else value
+            updateState(current.copy(
+                tabs = current.tabs.map { if (it.id == previous.id) tab else it },
+                primary = replace(current.primary), secondary = replace(current.secondary), focused = replace(current.focused),
+            ))
+            previous.session.close()
+        }
+        return true
     }
 
     fun trustSshHost(session: TerminalSession, fingerprint: String): Boolean {
@@ -413,15 +442,16 @@ internal class TerminalWorkspace(application: Application, val appearance: Appea
     fun persistSession() {
         if (!started || !restoreTabsFlow.value) return
         val current = workspace.value
-        val local = current.tabs.filter { it.session.ssh == null }
+        val tabs = current.tabs
         val fallback = filesRoot().path
-        fun position(id: Int?) = local.indexOfFirst { it.id == id }
+        fun position(id: Int?) = tabs.indexOfFirst { it.id == id }
         sessionStore.write(SessionSnapshot(
             activeProjectFlow.value,
-            local.map { tab ->
-                val directory = tab.session.currentDirectory()
-                    ?: tab.session.startingDirectory?.decodeToString()?.trimEnd('\u0000') ?: fallback
-                RestoredTab(tab.title, tab.folder, directory)
+            tabs.map { tab ->
+                val profile = tab.session.sshProfileId
+                val directory = if (profile == null) tab.session.currentDirectory()
+                    ?: tab.session.startingDirectory?.decodeToString()?.trimEnd('\u0000') ?: fallback else ""
+                RestoredTab(tab.title, tab.folder, directory, profile)
             },
             position(current.primary), position(current.secondary), position(current.focused),
             current.splitAxis, current.sideBySideFraction, current.stackedFraction, current.maximized,
@@ -432,9 +462,10 @@ internal class TerminalWorkspace(application: Application, val appearance: Appea
         val project = projectsFlow.value.firstOrNull { it.id == snapshot.project }
         val root = project?.folder?.let(::File) ?: homeFolder
         val tabs = snapshot.tabs.map { saved ->
+            saved.sshProfileId?.let { return@map sshTab(saved.title, it) }
             val directory = File(saved.directory).takeIf { it.isDirectory } ?: root
             ShellTab(
-                TerminalSession(nextId++, home, directoryBytes(directory.path), scope, terminalColors, appearance.cursor),
+                TerminalSession(nextId++, shellCommand, directoryBytes(directory.path), scope, terminalColors, appearance.cursor),
                 saved.title, saved.folder,
             )
         }

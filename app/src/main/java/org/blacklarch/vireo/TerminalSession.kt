@@ -21,7 +21,14 @@ import kotlinx.coroutines.launch
 internal object NativeTerminal {
     init { System.loadLibrary("vireo") }
 
-    external fun open(columns: Int, rows: Int, width: Int, height: Int, home: ByteArray, cwd: ByteArray): Long
+    /** program, args and env are NUL-terminated strings packed back to back; see [ShellCommand]. */
+    external fun open(
+        columns: Int, rows: Int, width: Int, height: Int,
+        program: ByteArray, args: ByteArray, env: ByteArray, cwd: ByteArray,
+    ): Long
+
+    fun open(columns: Int, rows: Int, width: Int, height: Int, command: ShellCommand, cwd: ByteArray) =
+        open(columns, rows, width, height, command.program, command.args, command.env, cwd)
     external fun openSocket(columns: Int, rows: Int, width: Int, height: Int, fd: Int): Long
     external fun write(handle: Long, bytes: ByteArray)
     external fun paste(handle: Long, bytes: ByteArray, confirmed: Boolean): Int
@@ -58,15 +65,21 @@ internal data class SessionState(
 
 internal class TerminalSession(
     val id: Int,
-    private val home: ByteArray,
+    /** Builds the local shell's command when it starts or restarts; runs off the main thread. */
+    private val shell: () -> ShellCommand,
     var startingDirectory: ByteArray?,
     private val scope: CoroutineScope,
     private val colors: StateFlow<TerminalColors>,
     private val cursor: StateFlow<CursorShape>,
     val ssh: SshRequest? = null,
+    val sshProfileId: String? = ssh?.profile?.id,
 ) {
     private val geometry = MutableStateFlow<Grid?>(null)
-    private val stateFlow = MutableStateFlow(SessionState())
+    private val stateFlow = MutableStateFlow(
+        if (sshProfileId != null && ssh == null)
+            SessionState(SessionStatus.Ended, error = "SSH session disconnected")
+        else SessionState(),
+    )
     val state = stateFlow.asStateFlow()
     private val inputWarningFlow = MutableStateFlow(false)
     val inputWarning = inputWarningFlow.asStateFlow()
@@ -124,7 +137,7 @@ internal class TerminalSession(
 
     fun close() {
         closed = true
-        ssh?.clearPassword()
+        ssh?.clearCredentials()
         themeWatcher.cancel()
         worker?.cancel()
         input.cancel()
@@ -138,11 +151,12 @@ internal class TerminalSession(
     }
 
     fun cancelHostVerification() {
-        ssh?.clearPassword()
+        ssh?.clearCredentials()
         stateFlow.value = stateFlow.value.copy(hostKey = null, error = "SSH host verification was canceled.")
     }
 
     fun restart() {
+        if (sshProfileId != null && ssh == null) return
         val status = stateFlow.value.status
         if (closed || (worker?.isActive == true && (status == SessionStatus.Starting ||
                 status == SessionStatus.Active))) return
@@ -163,7 +177,7 @@ internal class TerminalSession(
                 var grid = geometry.filterNotNull().first()
                 if (ssh == null) {
                     val start = directory ?: throw IOException("The starting folder is outside the workspace or unavailable.")
-                    handle = NativeTerminal.open(grid.columns, grid.rows, grid.width, grid.height, home, start)
+                    handle = NativeTerminal.open(grid.columns, grid.rows, grid.width, grid.height, shell(), start)
                     pid = NativeTerminal.pid(handle)
                 } else {
                     val pair = ParcelFileDescriptor.createSocketPair()
@@ -178,16 +192,18 @@ internal class TerminalSession(
                 var appliedCursor = cursor.value
                 NativeTerminal.theme(handle, appliedColors.encode(), appliedCursor.native, true)
                 frame = TerminalFrame.decode(NativeTerminal.snapshot(handle))
-                stateFlow.value = SessionState(SessionStatus.Active, frame)
                 synchronized(handleLock) { liveHandle = handle }
+                stateFlow.value = SessionState(SessionStatus.Active, frame)
                 // Output is read as soon as it arrives, but frames are published at most once per
                 // FRAME_MS and only while Vireo is on screen. Idle sessions sleep in the kernel.
                 var dirty = false
                 var published = SystemClock.uptimeMillis()
                 while (isActive) {
-                    var handled = false
-                    repeat(16) {
-                        queue.tryReceive().getOrNull()?.let { sendToPty(handle, it); handled = true }
+                    var handled = 0
+                    while (handled < INPUT_BATCH_SIZE) {
+                        val event = queue.tryReceive().getOrNull() ?: break
+                        sendToPty(handle, event)
+                        handled++
                     }
                     val newGrid = geometry.value ?: grid
                     val resized = newGrid != grid
@@ -204,7 +220,7 @@ internal class TerminalSession(
                         NativeTerminal.theme(handle, appliedColors.encode(), appliedCursor.native, cursorChanged)
                     }
                     val result = NativeTerminal.pump(handle)
-                    if (themed || resized || handled || result and 1 != 0) dirty = true
+                    if (themed || resized || handled > 0 || result and 1 != 0) dirty = true
                     val ended = result and 2 != 0
                     val now = SystemClock.uptimeMillis()
                     if (dirty && (ended || appVisible && now - published >= FRAME_MS)) {
@@ -214,6 +230,8 @@ internal class TerminalSession(
                         if (!ended) stateFlow.value = SessionState(SessionStatus.Active, frame)
                     }
                     if (ended) break
+                    // A wake can cover many inputs. Finish queued batches before blocking again.
+                    if (handled == INPUT_BATCH_SIZE) continue
                     val timeout = if (dirty && appVisible) (FRAME_MS - (now - published)).coerceAtLeast(1) else IDLE_MS
                     NativeTerminal.waitForActivity(handle, timeout.toInt())
                 }
@@ -229,7 +247,7 @@ internal class TerminalSession(
                 synchronized(handleLock) { liveHandle = 0L }
                 if (handle != 0L) NativeTerminal.close(handle)
                 remote?.close()
-                if (hostKey == null || !isActive) ssh?.clearPassword()
+                if (hostKey == null || !isActive) ssh?.clearCredentials()
             }
             if (isActive) {
                 // Publish the restart action only after the previous child has been reaped.
@@ -261,6 +279,7 @@ internal class TerminalSession(
     }
 
     companion object {
+        private const val INPUT_BATCH_SIZE = 16
         private const val FRAME_MS = 16L
         // A safety net only: input, resizes, theme changes and visibility changes wake the worker.
         private const val IDLE_MS = 1000L

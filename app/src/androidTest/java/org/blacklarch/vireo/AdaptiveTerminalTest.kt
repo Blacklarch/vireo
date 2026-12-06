@@ -63,14 +63,14 @@ class AdaptiveTerminalTest {
             enter("Shell 1", "printf '\\n%s%s:%s\\n' RE SUMED \"\$VIREO_PROBE\"")
             waitForText("Shell 1", "RESUMED:FIRST")
 
-            val connection = onMain { checkNotNull(pane("Shell 1")).onCreateInputConnection(EditorInfo()) }
-            onMain { connection.commitText("export VIREO_KEYS=", 1) }
+            val input = onMain { checkNotNull(pane("Shell 1")).onInput }
+            onMain { input(TerminalInput.Text("export VIREO_KEYS=")) }
             val repeatedInput = "aabbcc".repeat(8)
             repeatedInput.forEach { char ->
-                onMain { connection.commitText(char.toString(), 1) }
+                onMain { input(TerminalInput.Text(char.toString())) }
                 SystemClock.sleep(11)
             }
-            onMain { connection.commitText("\n", 1) }
+            onMain { input(TerminalInput.Key(KeyEvent.KEYCODE_ENTER)) }
             enter("Shell 1",
                 "if [ \"\$VIREO_KEYS\" = '$repeatedInput' ]; then printf '\\n%s%s\\n' KEY S_OK; fi")
             waitForText("Shell 1", "KEYS_OK")
@@ -94,12 +94,12 @@ class AdaptiveTerminalTest {
             click("Use Vireo keyboard")
             // Capture the positions once. Android's accessibility snapshot swaps individual key
             // labels on different frames while a physical key keeps the same position.
-            val labels = listOf("e", "c", "h", "o", "v", "i", "r", "w").map { "Type $it" } +
+            val labels = listOf("a", "e", "c", "h", "o", "v", "i", "r", "w").map { "Type $it" } +
                 listOf("Space", "Shift", "Symbols", "Enter", "Control", "Use system keyboard")
             val keys = labels.associateWith(::keyBounds)
             listOf("Type e", "Type c", "Type h", "Type o", "Space", "Shift", "Type v",
                 "Type i", "Type r", "Type e", "Type o", "Symbols", "Type r", "Type w", "Enter")
-                .forEach { tap(keys.getValue(it)) }
+                .forEach { quickTap(keys.getValue(it)) }
             await("The in-app keyboard never printed the command result") {
                 onMain {
                     val frame = pane("Shell 1")?.frame ?: return@onMain false
@@ -115,6 +115,14 @@ class AdaptiveTerminalTest {
             listOf("Control", "Symbols", "Type c").forEach { tap(keys.getValue(it)) }
             enter("Shell 1", "printf '\\n%s%s\\n' INTER RUPTED")
             waitForText("Shell 1", "INTERRUPTED")
+
+            enter("Shell 1", "printf '%s%s\\n' TYPE _NOW; read VIREO_BURST")
+            waitForText("Shell 1", "TYPE_NOW")
+            val burst = "a".repeat(40)
+            repeat(burst.length) { quickTap(keys.getValue("Type a")) }
+            quickTap(keys.getValue("Enter"))
+            enter("Shell 1", "if [ \"\$VIREO_BURST\" = '$burst' ]; then printf '%s%s\\n' BURST _OK; fi")
+            waitForText("Shell 1", "BURST_OK")
 
             tap(keys.getValue("Use system keyboard"))
             await("Android's keyboard did not replace Vireo's keyboard") {
@@ -133,7 +141,94 @@ class AdaptiveTerminalTest {
     }
 
     @Test
+    fun vireoKeyboardStaysSelectedWhenTheWindowRestoresFocus() {
+        val verifyFold = InstrumentationRegistry.getArguments().getString("verifyFoldPosture") == "true"
+
+        fun changePosture(state: Int) {
+            shell("cmd device_state state $state")
+            shell("input keyevent KEYCODE_WAKEUP")
+            shell("wm dismiss-keyguard")
+        }
+
+        fun systemKeyboardVisible(): Boolean = onMain {
+            activity()?.window?.decorView?.let {
+                ViewCompat.getRootWindowInsets(it)?.isVisible(WindowInsetsCompat.Type.ime())
+            } == true
+        }
+
+        fun verifyVireoKeyboard() {
+            await("The Vireo keyboard lost the terminal after the window changed") {
+                hasControl("Hide keyboard") && !systemKeyboardVisible() && onMain {
+                    pane("Shell 1")?.let { view ->
+                        view.hasWindowFocus() && !view.onCheckIsTextEditor() &&
+                            view.onCreateInputConnection(EditorInfo()) == null
+                    } == true
+                }
+            }
+        }
+
+        try {
+            if (verifyFold) changePosture(2)
+            launch()
+            waitForShell("Shell 1")
+            click("Terminal options")
+            click("Use system keyboard")
+            await("Android's keyboard did not open before the switch") { systemKeyboardVisible() }
+            click("Terminal options")
+            click("Use Vireo keyboard")
+            verifyVireoKeyboard()
+
+            if (verifyFold) {
+                changePosture(0)
+                await("The foldable did not switch to the cover screen") {
+                    onMain { activity()?.resources?.configuration?.screenWidthDp?.let { it < 600 } == true }
+                }
+            } else {
+                val previousActivity = onMain { checkNotNull(activity()).also { it.recreate() } }
+                await("The terminal window did not recreate") {
+                    onMain { activity()?.let { it !== previousActivity } == true }
+                }
+            }
+            verifyVireoKeyboard()
+
+            val keys = listOf("e", "c", "h", "o", "f", "l", "d").map { "Type $it" } + listOf("Space", "Enter")
+            val bounds = keys.associateWith(::keyBounds)
+            listOf("Type e", "Type c", "Type h", "Type o", "Space", "Type f", "Type o", "Type l", "Type d", "Enter")
+                .forEach { quickTap(bounds.getValue(it)) }
+            await("The Vireo keyboard did not type into the restored shell") {
+                onMain {
+                    val frame = pane("Shell 1")?.frame ?: return@onMain false
+                    frame.cells.chunked(frame.columns).any { line ->
+                        line.joinToString("") { it.text.ifEmpty { " " } }.trimEnd() == "fold"
+                    }
+                }
+            }
+
+            click("Use system keyboard")
+            await("Android's keyboard could not be selected in the restored window") { systemKeyboardVisible() }
+            click("Terminal options")
+            click("Use Vireo keyboard")
+            verifyVireoKeyboard()
+            if (verifyFold) {
+                changePosture(2)
+                await("The foldable did not return to the inner screen") {
+                    onMain { activity()?.resources?.configuration?.screenWidthDp?.let { it >= 600 } == true }
+                }
+                verifyVireoKeyboard()
+            }
+        } finally {
+            finish()
+            if (verifyFold) shell("cmd device_state state reset")
+        }
+    }
+
+    @Test
     fun selectsTerminalOutputAndPastesIntoTheFocusedShell() {
+        // Bash turns on bracketed paste, so Vireo pastes into it without asking. Android's shell
+        // does not, which is the case that needs the newline confirmation tested here.
+        val keyboard = instrumentation.targetContext.getSharedPreferences("keyboard", 0)
+        val shell = keyboard.getString("shell", null)
+        keyboard.edit().putString("shell", ShellKind.Android.name).commit()
         launch()
         try {
             waitForShell("Shell 1")
@@ -222,6 +317,7 @@ class AdaptiveTerminalTest {
             assertFalse(onMain { checkNotNull(pane("Shell 1")?.frame).text().contains("MENU_PASTE") })
         } finally {
             finish()
+            keyboard.edit().putString("shell", shell).commit()
         }
     }
 
@@ -560,12 +656,76 @@ class AdaptiveTerminalTest {
         }
     }
 
+    @Test
+    fun privateKeyAuthenticatesAndRestoredSshTabReconnectsInPlace() {
+        val arguments = InstrumentationRegistry.getArguments()
+        val port = arguments.getString("sshFixturePort")?.toIntOrNull()
+        val keyPath = arguments.getString("sshFixtureKeyPath")
+        val password = arguments.getString("sshFixturePassword")
+        assumeTrue("Enable the fixture public key to run this test", port != null && keyPath != null && password != null)
+        val context = instrumentation.targetContext
+        val preferences = context.getSharedPreferences("ssh_hosts", 0)
+        val initial = preferences.getString("profiles", null)
+        val store = SshStore(context)
+        val snapshotStore = SessionStore(context)
+        val workspace = context.vireo.workspace
+        val profile = SshProfile("key-fixture", "Key fixture", "10.0.2.2", checkNotNull(port), "vireo-fixture")
+        try {
+            store.write(store.read() + profile)
+            launch()
+            waitForShell("Shell 1")
+            val path = checkNotNull(keyPath)
+            require(path.matches(Regex("/[A-Za-z0-9/._-]+")))
+            val keyText = shell("cat $path")
+            assertTrue("The fixture private key was not readable", keyText.startsWith("-----BEGIN "))
+            val privateKey = keyText.encodeToByteArray()
+            val passphrase = arguments.getString("sshFixtureKeyPassphrase")?.encodeToByteArray()
+            onMain {
+                workspace.setRestoreTabs(true)
+                assertTrue(workspace.connectSsh(profile.id, SshCredential.PrivateKey(privateKey, passphrase)))
+            }
+            await({ "Key authentication did not verify the host. Controls: ${visibleTexts()}" }) {
+                hasControl("Verify SSH host")
+            }
+            click("Trust and connect")
+            waitForShell(profile.name)
+            enter(profile.name, "printf '\\n%s%s\\n' KEY _LIVE")
+            waitForText(profile.name, "KEY_LIVE")
+            assertTrue(privateKey.all { it == 0.toByte() })
+            assertTrue(passphrase?.all { it == 0.toByte() } ?: true)
+
+            onMain { workspace.persistSession() }
+            val saved = checkNotNull(snapshotStore.read())
+            assertEquals(profile.id, saved.tabs.last().sshProfileId)
+            finish()
+            snapshotStore.write(saved)
+            launch()
+            await("The restored SSH tab did not offer a reconnect") { hasControl("Reconnect SSH") }
+            assertFalse(onMain { pane(profile.name)?.active == true })
+            click("Reconnect SSH")
+            await("The restored tab did not ask for credentials") { hasControl("Connect to ${profile.name}") }
+            enterSshPassword(checkNotNull(password))
+            waitForShell(profile.name)
+            assertEquals(2, onMain { workspace.state.value.tabs.size })
+            assertFalse(hasControl("Verify SSH host"))
+        } finally {
+            finish()
+            val restore = preferences.edit()
+            if (initial == null) restore.remove("profiles") else restore.putString("profiles", initial)
+            restore.commit()
+        }
+    }
+
     private fun openSshProfile(name: String, password: String) {
         if (hasControl("Open navigation")) click("Open navigation")
         click("Connections")
         await("Connections did not list the test host") { hasControl("Edit $name") }
         click(name)
         await("The SSH password prompt did not open") { hasControl("Connect to $name") }
+        enterSshPassword(password)
+    }
+
+    private fun enterSshPassword(password: String) {
         tap("SSH password")
         val replacement = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, password)
@@ -652,6 +812,55 @@ class AdaptiveTerminalTest {
             val size = initial["fontSize"] as? Int
             if (size == null) restore.remove("fontSize") else restore.putInt("fontSize", size)
             restore.commit()
+        }
+    }
+
+    @Test
+    fun blackThemesUpdateTheLiveTerminalAndPersist() {
+        val appearance = instrumentation.targetContext.vireo.appearance
+        val originalMode = appearance.mode.value
+        val originalScheme = appearance.scheme.value
+        val originalDynamic = appearance.dynamic.value
+
+        fun selectTheme(label: String) {
+            if (hasControl("Open navigation")) click("Open navigation")
+            click("Settings")
+            click("Appearance")
+            click(label)
+            click("Back")
+            await("Appearance did not return to Settings") { hasControl("Search settings") }
+            click("Back")
+        }
+
+        fun checkBackground(color: Int) = await("The terminal did not use the selected theme") {
+            onMain { pane("Shell 1")?.let { it.clipToOutline && it.frame?.background == color } == true }
+        }
+
+        try {
+            onMain {
+                appearance.setMode(ThemeMode.Dark)
+                appearance.setScheme(TerminalScheme.MatchApp)
+                appearance.setDynamic(true)
+            }
+            launch()
+            waitForShell("Shell 1")
+            enter("Shell 1", "export VIREO_THEME=live")
+            selectTheme("OLED")
+            checkBackground(0xFF09080C.toInt())
+            enter("Shell 1", "printf '%s%s:%s\\n' THE ME \"\$VIREO_THEME\"")
+            waitForText("Shell 1", "THEME:live")
+
+            selectTheme("AMOLED")
+            checkBackground(android.graphics.Color.BLACK)
+            assertEquals(ThemeMode.Amoled, Appearance(instrumentation.targetContext).mode.value)
+            assertTrue(appearance.dynamic.value)
+        } finally {
+            finish()
+            onMain {
+                appearance.setMode(originalMode)
+                appearance.setScheme(originalScheme)
+                appearance.setDynamic(originalDynamic)
+            }
         }
     }
 
@@ -868,7 +1077,7 @@ class AdaptiveTerminalTest {
         }
         onMain {
             val terminal = checkNotNull(pane(title))
-            terminal.onCreateInputConnection(EditorInfo()).commitText("$command\n", 1)
+            terminal.onInput(TerminalInput.Text("$command\r"))
         }
     }
 
@@ -905,6 +1114,22 @@ class AdaptiveTerminalTest {
     private fun tap(bounds: Rect) {
         shell("input tap ${bounds.centerX()} ${bounds.centerY()}")
         SystemClock.sleep(200)
+    }
+
+    private fun quickTap(bounds: Rect) {
+        val start = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(
+                start, SystemClock.uptimeMillis(), action, bounds.exactCenterX(), bounds.exactCenterY(), 0,
+            )
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            try {
+                assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true))
+            } finally {
+                event.recycle()
+            }
+            SystemClock.sleep(12)
+        }
     }
 
     private fun keyBounds(label: String, clickableAncestor: Boolean = false): Rect {

@@ -8,8 +8,10 @@
 typedef struct Session Session;
 typedef struct Vt Vt;
 
+// args and env are NUL-terminated strings packed back to back; args includes argv[0].
 int vireo_start(uint16_t cols, uint16_t rows, uint16_t width, uint16_t height,
-                const char *home, const char *cwd, Session **session);
+                const char *program, const uint8_t *args, size_t args_len,
+                const uint8_t *env, size_t env_len, const char *cwd, Session **session);
 int vireo_start_socket(uint16_t cols, uint16_t rows, uint16_t width, uint16_t height,
                        int fd, Session **session);
 void vireo_send(Session *session, const uint8_t *data, size_t len);

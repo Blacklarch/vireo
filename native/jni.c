@@ -17,20 +17,27 @@ static void fail(JNIEnv *env, const char *operation, int error) {
 }
 
 JNIEXPORT jlong JNICALL JNI_METHOD(open)(JNIEnv *env, jobject self, jint cols, jint rows,
-                                          jint width, jint height, jbyteArray home, jbyteArray cwd) {
+                                          jint width, jint height, jbyteArray program,
+                                          jbyteArray args, jbyteArray environment, jbyteArray cwd) {
     (void)self;
-    jbyte *path = (*env)->GetByteArrayElements(env, home, NULL);
-    if (!path) return 0;
-    jbyte *directory = (*env)->GetByteArrayElements(env, cwd, NULL);
-    if (!directory) {
-        (*env)->ReleaseByteArrayElements(env, home, path, JNI_ABORT);
-        return 0;
-    }
+    jbyteArray arrays[4] = {program, args, environment, cwd};
+    jbyte *bytes[4] = {NULL, NULL, NULL, NULL};
+    jsize lengths[4] = {0, 0, 0, 0};
     Session *session = NULL;
-    int result = vireo_start(cols, rows, width, height, (const char *)path, (const char *)directory, &session);
-    (*env)->ReleaseByteArrayElements(env, cwd, directory, JNI_ABORT);
-    (*env)->ReleaseByteArrayElements(env, home, path, JNI_ABORT);
+    int result = -EINVAL;
+    for (int i = 0; i < 4; i++) {
+        lengths[i] = (*env)->GetArrayLength(env, arrays[i]);
+        bytes[i] = (*env)->GetByteArrayElements(env, arrays[i], NULL);
+        if (!bytes[i]) goto done;
+    }
+    result = vireo_start(cols, rows, width, height, (const char *)bytes[0], (const uint8_t *)bytes[1],
+                         (size_t)lengths[1], (const uint8_t *)bytes[2], (size_t)lengths[2],
+                         (const char *)bytes[3], &session);
     if (result < 0) fail(env, "Could not start the shell", -result);
+done:
+    for (int i = 0; i < 4; i++) {
+        if (bytes[i]) (*env)->ReleaseByteArrayElements(env, arrays[i], bytes[i], JNI_ABORT);
+    }
     return (jlong)(intptr_t)session;
 }
 

@@ -2,9 +2,11 @@
 package org.blacklarch.vireo
 
 import android.view.KeyEvent
-import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,12 +25,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -154,7 +159,7 @@ private fun TerminalKeyboardContent(
     var control by rememberSaveable { mutableStateOf(false) }
     var alt by rememberSaveable { mutableStateOf(false) }
     val gap = metrics.gap
-    val modifiers = (if (shift) 1 else 0) or (if (control) 2 else 0) or (if (alt) 4 else 0)
+    fun modifiers() = (if (shift) 1 else 0) or (if (control) 2 else 0) or (if (alt) 4 else 0)
 
     fun dispatch(input: TerminalInput) {
         send(input)
@@ -168,7 +173,7 @@ private fun TerminalKeyboardContent(
         dispatch(TerminalInput.Text(if (alt) "\u001b$character" else character))
     }
 
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxWidth()) {
         KeyboardStrip {
             // Keep the keyboard switch and dismissal reachable even on the compact layout.
             StripKey("IME", "Use system keyboard", metrics, onClick = onSystemKeyboard)
@@ -179,7 +184,7 @@ private fun TerminalKeyboardContent(
                         control = !control
                     }
                     AccessoryKey.Alt -> StripKey(key.label, key.title, metrics, active, selected = alt) { alt = !alt }
-                    else -> StripKey(key.label, key.title, metrics, enabled = active) { dispatch(key.input(modifiers)) }
+                    else -> StripKey(key.label, key.title, metrics, enabled = active) { dispatch(key.input(modifiers())) }
                 }
             }
             StripKey("⋯", "Configure accessory keys", metrics, onClick = onConfigure)
@@ -217,13 +222,13 @@ private fun TerminalKeyboardContent(
                         val alternate = if (!symbols) alternateRows[index][position].toString() else null
                         KeyCap(label, "Type $label", metrics, active, alternate = alternate,
                             onLongClick = alternate?.let { symbol -> { write(symbol) } }) {
-                            write(label)
+                            write(if (!symbols && (shift || caps)) char.uppercase() else char.toString())
                         }
                     }
                     if (index == 1) Box(Modifier.weight(0.5f))
                     if (index == 2) {
                         KeyCap("⌫", "Backspace", metrics, active, weight = 1.25f) {
-                            dispatch(TerminalInput.Key(KeyEvent.KEYCODE_DEL, modifiers))
+                            dispatch(TerminalInput.Key(KeyEvent.KEYCODE_DEL, modifiers()))
                         }
                     }
                 }
@@ -235,7 +240,7 @@ private fun TerminalKeyboardContent(
                 KeyCap("", "Space", metrics, active, weight = 4.8f) { write(" ") }
                 KeyCap(".", "Type .", metrics, active) { write(".") }
                 KeyCap("↵", "Enter", metrics, active, weight = 1.65f, accent = true) {
-                    dispatch(TerminalInput.Key(KeyEvent.KEYCODE_ENTER, modifiers))
+                    dispatch(TerminalInput.Key(KeyEvent.KEYCODE_ENTER, modifiers()))
                 }
             }
         }
@@ -266,7 +271,7 @@ internal fun controlText(char: Char): String? {
 private fun KeyboardStrip(content: @Composable RowScope.() -> Unit) {
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     Row(
-        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+        Modifier.fillMaxWidth()
             .horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -320,11 +325,25 @@ private fun KeyFace(
     val colors = MaterialTheme.colorScheme
     val background = if (emphasized) colors.primary else colors.secondaryContainer
     val foreground = if (emphasized) colors.onPrimary else colors.onSecondaryContainer
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val pressedBackground = lerp(background, foreground, 0.32f)
+    val focusedBackground = lerp(background, foreground, 0.16f)
     Box(
         modifier.alpha(if (enabled) 1f else 0.42f)
-            .clip(RoundedCornerShape(if (metrics.large) 10.dp else 8.dp)).background(background)
-            .combinedClickable(enabled = enabled, role = Role.Button, onLongClickLabel = alternate?.let { "Type $it" },
-                onLongClick = onLongClick, onClick = onClick)
+            .clip(RoundedCornerShape(if (metrics.large) 10.dp else 8.dp))
+            .drawBehind {
+                drawRect(when {
+                    pressed -> pressedBackground
+                    focused -> focusedBackground
+                    else -> background
+                })
+            }
+            .combinedClickable(
+                interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button,
+                onLongClickLabel = alternate?.let { "Type $it" }, onLongClick = onLongClick, onClick = onClick,
+            )
             .semantics {
                 contentDescription = description
                 if (label == "⇧" || label == "Ctrl" || label == "Alt") {

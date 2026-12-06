@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.blacklarch.vireo
 
+import android.content.ContentResolver
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,16 +36,22 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun ConnectionsScreen(workspace: TerminalWorkspace, onExit: () -> Unit, modifier: Modifier = Modifier) {
@@ -97,10 +108,13 @@ internal fun ConnectionsScreen(workspace: TerminalWorkspace, onExit: () -> Unit,
         )
     }
     if (connecting != null) {
-        PasswordDialog(connecting, onClose = { connectingId = null }) { password ->
-            workspace.connectSsh(connecting.id, password)
-            connectingId = null
-            onExit()
+        SshAuthDialog(connecting, onClose = { connectingId = null }) { credential ->
+            val opened = workspace.connectSsh(connecting.id, credential)
+            if (opened) {
+                connectingId = null
+                onExit()
+            }
+            opened
         }
     }
     if (forgetting != null) {
@@ -188,28 +202,103 @@ private fun ConnectionEditor(
 }
 
 @Composable
-private fun PasswordDialog(profile: SshProfile, onClose: () -> Unit, onConnect: (String) -> Unit) {
-    var password by remember(profile.id) { mutableStateOf("") }
-    fun connect() {
-        if (password.isEmpty()) return
-        onConnect(password)
-        password = ""
+internal fun SshAuthDialog(profile: SshProfile, onClose: () -> Unit, onConnect: (SshCredential) -> Boolean) {
+    var useKey by remember(profile.id) { mutableStateOf(false) }
+    var secret by remember(profile.id, useKey) { mutableStateOf("") }
+    var document by remember(profile.id) { mutableStateOf<Uri?>(null) }
+    var error by remember(profile.id) { mutableStateOf<String?>(null) }
+    var reading by remember(profile.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val resolver = LocalContext.current.contentResolver
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) {
+        if (it != null) {
+            document = it
+            error = null
+        }
     }
+    val ready = !reading && if (useKey) document != null else secret.isNotEmpty()
+
+    fun submit(credential: SshCredential) {
+        secret = ""
+        if (!onConnect(credential)) error = "This SSH host is no longer available."
+    }
+
+    fun connect() {
+        if (!ready) return
+        if (!useKey) {
+            submit(SshCredential.Password(secret.encodeToByteArray()))
+            return
+        }
+        val uri = checkNotNull(document)
+        val passphrase = secret.takeIf { it.isNotEmpty() }?.encodeToByteArray()
+        reading = true
+        scope.launch {
+            var credential: SshCredential.PrivateKey? = null
+            var handedOff = false
+            try {
+                withContext(Dispatchers.IO) {
+                    credential = SshCredential.PrivateKey(readSshKey(resolver, uri), passphrase)
+                }
+                submit(checkNotNull(credential))
+                handedOff = true
+            } catch (_: IOException) {
+                error = "Vireo could not read this key. Choose a private key file up to 256 KB."
+            } catch (_: SecurityException) {
+                error = "Vireo lost access to this key. Choose it again."
+            } finally {
+                if (!handedOff) {
+                    credential?.clear()
+                    passphrase?.fill(0)
+                }
+                reading = false
+            }
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Connect to ${profile.name}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(profile.address, style = MaterialTheme.typography.bodyMedium)
+                TextButton(enabled = !reading, onClick = { useKey = !useKey; error = null }) {
+                    Text(if (useKey) "Use password" else "Use private key")
+                }
+                if (useKey) {
+                    TextButton(enabled = !reading, onClick = { picker.launch("*/*") }) {
+                        Text(if (document == null) "Choose key file" else "Change key file")
+                    }
+                }
                 OutlinedTextField(
-                    password, { password = it }, Modifier.fillMaxWidth(), label = { Text("SSH password") },
-                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    secret, { secret = it }, Modifier.fillMaxWidth(),
+                    label = { Text(if (useKey) "Key passphrase (optional)" else "SSH password") },
+                    enabled = !reading, singleLine = true, visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { connect() }),
                 )
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
-        confirmButton = { TextButton(enabled = password.isNotEmpty(), onClick = ::connect) { Text("Connect") } },
+        confirmButton = { TextButton(enabled = ready, onClick = ::connect) { Text("Connect") } },
         dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
     )
+}
+
+private fun readSshKey(resolver: ContentResolver, uri: Uri): ByteArray {
+    val buffer = ByteArray(256 * 1024 + 1)
+    try {
+        val count = resolver.openInputStream(uri)?.use { stream ->
+            var size = 0
+            while (size < buffer.size) {
+                val bytes = stream.read(buffer, size, buffer.size - size)
+                if (bytes <= 0) break
+                size += bytes
+            }
+            size
+        } ?: throw IOException("Key unavailable")
+        if (count == 0 || count == buffer.size) throw IOException("Invalid key size")
+        return buffer.copyOf(count)
+    } finally {
+        buffer.fill(0)
+    }
 }
