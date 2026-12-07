@@ -76,8 +76,8 @@ private val settingsEntries = listOf(
         "keyboard default vireo android system shortcut keys accessory"),
     SettingsEntry(SettingsPage.Sessions, R.drawable.ic_sessions, "Background sessions and restoring tabs",
         "sessions background notification keep running restore tabs persistence"),
-    SettingsEntry(SettingsPage.Tools, R.drawable.ic_terminal, "Install less, OpenSSH and other tools",
-        "tools loam marketplace install remove less pager openssh ssh scp sftp ssh-keygen packages"),
+    SettingsEntry(SettingsPage.Tools, R.drawable.ic_terminal, "Install Git, Neovim, OpenSSH and other tools",
+        "tools loam marketplace install remove less pager openssh ssh scp sftp ssh-keygen git neovim nvim vim editor curl fastfetch packages"),
     SettingsEntry(SettingsPage.About, R.drawable.ic_info, "Version, license and open source notices",
         "about version license licence open source notices gpl warranty source code privacy"),
 )

@@ -2,6 +2,7 @@
 package org.blacklarch.vireo
 
 import android.content.Context
+import java.io.File
 
 /** The shell a new local session starts. In any session, `sh` or `bash` starts the other one. */
 internal enum class ShellKind(val title: String) {
@@ -23,6 +24,7 @@ internal class ShellCommand(program: String, args: List<String>, env: List<Strin
 internal class LocalShells(context: Context, val tools: LoamTools = LoamTools(context)) {
     private val home = context.filesDir.absolutePath
     private val temporary = context.cacheDir.absolutePath
+    private val catalog by lazy { LoamCatalog.load(context) }
 
     /** Whether this build includes Bash. */
     val bashAvailable: Boolean = tools.bundledBash != null
@@ -48,6 +50,12 @@ internal class LocalShells(context: Context, val tools: LoamTools = LoamTools(co
             "ENV=$home/$ShellRcPath",
         )
         prepared?.certificates?.let { env += "SSL_CERT_FILE=${it.path}" }
+        // Variables tool splits need, such as Neovim's VIMRUNTIME, pointing into their unpacked data.
+        prepared?.data?.forEach { (split, dir) ->
+            catalog.splits.find { it.name == split }?.env?.forEach { (name, path) ->
+                if (name.matches(EnvName) && path.split('/').none { it == ".." }) env += "$name=${File(dir, path).path}"
+            }
+        }
         val bash = prepared?.bash?.takeIf { kind == ShellKind.Bash }
         return if (bash != null) {
             env += "SHELL=${bash.path}"
@@ -56,5 +64,9 @@ internal class LocalShells(context: Context, val tools: LoamTools = LoamTools(co
             env += listOf("SHELL=/system/bin/sh", "PS1=vireo$ ")
             ShellCommand("/system/bin/sh", listOf("/system/bin/sh", "-i"), env)
         }
+    }
+
+    private companion object {
+        val EnvName = Regex("[A-Z_][A-Z0-9_]*")
     }
 }

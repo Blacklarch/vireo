@@ -11,7 +11,7 @@ Vireo is an Android terminal for local shells, project workspaces, and SSH. It r
 - **Run local shells.** Open multiple tabs or keep shells running in the background with a notification. Wide screens start with one pane. Open a second pane when you need it, then resize, stack, or maximize it.
 - **Use the keyboard you prefer.** Choose Android's keyboard or Vireo's custom keyboard. Pick the shortcut keys you want above it, use a physical keyboard, or long-press terminal output to select and copy it.
 - **Work in projects.** Give a workspace a starting folder, browse it from Files, and open a terminal in any folder Vireo can access. Vireo saves tabs, starting folders, and pane layouts.
-- **Add tools.** Install less and the OpenSSH client from Settings › Tools. They download only when you ask, and Android confirms each install.
+- **Add tools.** Install Git, Neovim, curl, the OpenSSH client, less and Fastfetch from Settings › Tools. They download only when you ask, and Android confirms each install.
 - **Connect over SSH.** Save hosts and sign in with a password or a private key. Vireo asks you to verify the server fingerprint and can restore disconnected SSH tabs for reconnection.
 - **Set up your terminal.** Choose dark lavender, light, system, OLED, or AMOLED. Adjust the terminal palette, font, size, and cursor independently.
 
@@ -29,7 +29,7 @@ The [build guide](BUILDING.md) also covers release builds, the emulator test sui
 
 Kotlin and Jetpack Compose handle the Android interface. A Rust PTY manager connects the shell to the app through JNI, libghostty-vt tracks terminal state, and an Android Canvas renders the terminal grid.
 
-Local sessions run Bash 5.3, shipped and kept linked by [Loam](https://github.com/Blacklarch/loam), with Android's shell one `sh` away. Optional tools such as less and OpenSSH install through Settings › Tools as feature splits of Vireo. More tools, and optional Debian and Alpine environments, are future work.
+Local sessions run Bash 5.3, shipped and kept linked by [Loam](https://github.com/Blacklarch/loam), with Android's shell one `sh` away. Optional tools such as Git, Neovim and OpenSSH install through Settings › Tools as feature splits of Vireo. More tools, and optional Debian and Alpine environments, are future work.
 
 ## License
 
