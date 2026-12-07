@@ -90,11 +90,22 @@ abstract class LoamSplits extends DefaultTask {
                         }
                     }
                 }
-                dir.listFiles().findAll { it.name ==~ /libloam_.+\.so/ }.sort { it.name }.each { library ->
+                dir.listFiles().findAll { it.name ==~ /lib.+\.so/ }.sort { it.name }.each { library ->
                     add("lib/arm64-v8a/${library.name}") { library.withInputStream { zip << it } }
                 }
                 licenseFiles.each { file ->
                     add("licenses/${file}") { new File(dir, file).withInputStream { zip << it } }
+                }
+                // Data files, such as Neovim's runtime. Vireo unpacks them when the split is installed.
+                def share = new File(dir, 'share')
+                if (share.directory) {
+                    def files = []
+                    share.eachFileRecurse(groovy.io.FileType.FILES) { files << it }
+                    files.sort { it.path }.each { file ->
+                        add('share/' + share.toPath().relativize(file.toPath()).toString().replace(File.separator, '/')) {
+                            file.withInputStream { zip << it }
+                        }
+                    }
                 }
             }
             def signed = keyStore.present
@@ -117,6 +128,7 @@ abstract class LoamSplits extends DefaultTask {
             }
             catalog << [
                 name: name, title: info.title, summary: info.summary, tool: info.tool, version: info.version,
+                env: info.env ?: [:],
                 url: downloadUrl.get() + apk.name, size: apk.length(),
                 sha256: java.security.MessageDigest.getInstance('SHA-256').digest(apk.bytes).encodeHex().toString(),
                 notices: info.notices.collect { notice ->

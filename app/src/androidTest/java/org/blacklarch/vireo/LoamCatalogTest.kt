@@ -31,12 +31,13 @@ class LoamCatalogTest {
     fun parsesACatalog() {
         val catalog = LoamCatalog.parse(
             """{"splits":[{"name":"less","title":"less","summary":"A pager.","tool":"less","version":"710",
-            "url":"https://example.invalid/less.apk","size":1234,"sha256":"${"a".repeat(64)}",
+            "url":"https://example.invalid/less.apk","size":1234,"sha256":"${"a".repeat(64)}","env":{"LESSHISTFILE":"-"},
             "notices":[{"name":"less 710","license":"GPL-3.0-or-later","files":["tools/less/LICENSE"]}]}]}""",
         )
         val split = catalog.splits.single()
         assertEquals("less", split.name)
         assertEquals(1234L, split.size)
         assertEquals(listOf("tools/less/LICENSE"), split.notices.single().files)
+        assertEquals(mapOf("LESSHISTFILE" to "-"), split.env)
     }
 }

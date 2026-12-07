@@ -38,7 +38,7 @@ The app APK is at `app/build/outputs/apk/debug/vireo-arm64-debug-<commit>.apk`, 
 
 ## Optional tools
 
-**Settings › Tools** installs less and the OpenSSH client (ssh, scp, sftp, ssh-keygen, ssh-agent and ssh-add) into Vireo. Each tool is a feature split of Vireo itself, so Android extracts its executables next to Bash, and Loam links them into the same `bin` directory. Installed tools work at once in sessions that are already open.
+**Settings › Tools** installs these tools into Vireo: curl 8.23.0, Fastfetch 2.54.0, Git 2.54.0 (with HTTPS remotes), less 710, Neovim 0.11.6 and the OpenSSH 10.6p2 client (ssh, scp, sftp, ssh-keygen, ssh-agent and ssh-add). Each tool is a feature split of Vireo itself, so Android extracts its executables next to Bash, and Loam links them into the same `bin` directory. Installed tools work at once in sessions that are already open. A split can also carry data files under `share/`, which Vireo unpacks into its private storage, and environment variables pointing at them: Neovim's split carries its runtime and sets `VIMRUNTIME`, and Git's carries its templates for new repositories and sets `GIT_TEMPLATE_DIR`. Those variables reach sessions opened after the install. Android runs no code from app data, so Neovim's tree-sitter parsers ship next to the executables, and Vireo links them into the unpacked runtime on every start.
 
 For each directory under `LOAM_TOOLS/splits`, Gradle builds `app/build/outputs/loam-splits/<variant>/vireo-arm64-<version>-<name>.apk`. It gives the split the app's package name and versionCode and signs it with the app's own key (the debug key, or the release key described below), because Android installs only splits that match. Gradle then writes a catalog into the APK's assets: each split's download URL, size and SHA-256, plus its license notices, which **About Vireo** also lists. Vireo downloads a split only when the user taps **Install**. It checks the size and SHA-256 against the catalog before handing the file to Android's package installer.
 
@@ -57,6 +57,10 @@ How it behaves:
 - If Google Play Protect stops an install, Vireo shows that and does not work around it.
 
 Verified on ARM64 Android 12 and 16 emulators: granting the permission, installing less and OpenSSH, running them in an open Bash session (less paging and quitting, `ssh -V`, `ssh-keygen`, `scp`), cancelling and confirming removal, and the notice after a base-only update. Play Protect was off for most of these runs. On Android 12 with Play Protect's original settings, the first install showed Play Protect's "App scan recommended" dialog. Choosing **Don't install app** reached Vireo as a cancelled install. Vireo now reports that as a Play Protect stop, but that message has not been seen on a device yet. A second attempt installed with no Play Protect dialog. Behaviour on a phone signed in to Google is not tested.
+
+All six tools were then verified on the same emulators, with Play Protect off for the run and restored afterwards: Neovim and Git installed from Settings › Tools (on Android 12 that restarts Vireo, which unpacked Neovim's runtime and linked its parsers on the next start), the others with adb. In a Bash session, curl fetched `https://github.com`, Git cloned a public repository over HTTPS and created a repository and a commit without template warnings, Fastfetch identified Android, `ssh -V` and less ran, and Neovim opened, edited and saved a Lua file, loaded the Lua tree-sitter parser and showed help with tree-sitter highlighting.
+
+Known issue: on Android, Neovim crashed (SIGSEGV in `msg_puts_len`, from `do_dialog`) when a command was typed at the "-- More --" prompt of its swap-file warning, the dialog shown after an earlier Neovim session was killed. Answering the dialog, or pressing space first, works. The same keys did not crash Neovim 0.11.6 on macOS. The cause is not known yet.
 
 ## Release builds
 

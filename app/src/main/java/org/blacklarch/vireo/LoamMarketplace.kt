@@ -43,6 +43,8 @@ internal class LoamCatalog(val splits: List<Split>) {
         val size: Long,
         val sha256: String,
         val notices: List<ToolNotice>,
+        /** Environment variables for sessions, with paths relative to the split's unpacked data. */
+        val env: Map<String, String> = emptyMap(),
     )
 
     /** A component in a split and its license files under `assets/licenses`. */
@@ -71,6 +73,9 @@ internal class LoamCatalog(val splits: List<Split>) {
                     notices = split.getJSONArray("notices").objects().map {
                         ToolNotice(it.getString("name"), it.getString("license"), it.getJSONArray("files").strings())
                     },
+                    env = split.optJSONObject("env")?.let { env ->
+                        env.keys().asSequence().associateWith { env.getString(it) }
+                    }.orEmpty(),
                 )
             })
         }
