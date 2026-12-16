@@ -128,7 +128,9 @@ private fun ToolCard(
                 is ToolState.Downloading -> "Downloading ${(state.fraction * 100).toInt()}%"
                 ToolState.Installing -> "Waiting for Android to install"
                 ToolState.Removing -> "Waiting for Android to remove"
-                ToolState.Installed -> "Installed. Enter ${split.tool} in a terminal."
+                // Variables such as VIMRUNTIME reach only sessions started after the install.
+                ToolState.Installed -> if (split.env.isEmpty()) "Installed. Enter ${split.tool} in a terminal."
+                else "Installed. Enter ${split.tool} in a new terminal tab. Tabs already open lack its settings."
                 is ToolState.Failed -> state.message
                 ToolState.Available -> null
             }
